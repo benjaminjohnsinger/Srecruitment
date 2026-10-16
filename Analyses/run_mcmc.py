@@ -128,7 +128,9 @@ def run_emcee(
     history_samples=None,
     transform_first_param=False,
     startx_in_sampling_space=False,
+    progress_interval=1,
 ):
+    """Show a live progress bar, or print summaries every progress_interval steps."""
     if startx is None:
         _, startx, _ = load_optimization_results(prefix, pathogen, seed, lockdown, option1, option2)
     # initialize walkers randomly within 3% of parameter values, within bounds
@@ -195,14 +197,17 @@ def run_emcee(
 
     prev_coords = np.copy(initial_pos)
     # Assign the tqdm generator to a variable so we can modify it inside the loop
-    pbar = tqdm(sampler.sample(initial_pos, iterations=num_steps), total=num_steps, desc=pathogen)
+    pbar = tqdm(sampler.sample(initial_pos, iterations=num_steps), total=num_steps, desc=pathogen, disable=progress_interval > 1)
     
-    for state in pbar:  
+    for step, state in enumerate(pbar, start=1):
         # Calculate acceptance fraction by checking which walkers actually moved
         gen_accepted = np.any(state.coords != prev_coords, axis=-1)
         acc_frac = np.mean(gen_accepted)
 
-        pbar.set_postfix({"Acc.": f"{acc_frac:.3f}", "Gamma*": f"{(current_gamma/default_gamma):.3f}"})
+        if progress_interval == 1:
+            pbar.set_postfix({"Acc.": f"{acc_frac:.3f}", "Gamma*": f"{(current_gamma/default_gamma):.3f}"})
+        elif step % progress_interval == 0:
+            print(f"{pathogen}: {step}/{num_steps} steps, Acc.: {acc_frac:.3f}, Gamma*: {(current_gamma/default_gamma):.3f}", flush=True)
         
         # Update our coordinate tracker for the next generation
         prev_coords = np.copy(state.coords)
@@ -259,7 +264,7 @@ def _load_saved_chain(sample_path, log_prob_path, n_walkers):
     log_prob = log_prob.reshape(-1, n_walkers)
     return samples, log_prob
 
-def run_burn_in_for_pathogen(key, pathogen, lockdown, option1, option2, seed, NAG, prefix, n_walkers, burn_in_size, census_age_pop, pool, transform_first_param=False):
+def run_burn_in_for_pathogen(key, pathogen, lockdown, option1, option2, seed, NAG, prefix, n_walkers, burn_in_size, census_age_pop, pool, transform_first_param=False, progress_interval=1):
     sampler = run_emcee(
         key,
         pathogen,
@@ -278,6 +283,7 @@ def run_burn_in_for_pathogen(key, pathogen, lockdown, option1, option2, seed, NA
         history_samples=None,
         transform_first_param=transform_first_param,
         startx_in_sampling_space=False,
+        progress_interval=progress_interval,
     )
     return sampler
 
@@ -316,17 +322,19 @@ if __name__ == "__main__":
     seeds = [260612,]
 
     import argparse
-    parser = argparse.ArgumentParser(description="Run MCMC for a pathogen, option2, and seed.")
+    parser = argparse.ArgumentParser(description="Run MCMC for a pathogen, option2, and seed. With positional arguments, report progress every 100 steps instead of a live progress bar.")
     parser.add_argument("pathogen", nargs="?")
     parser.add_argument("option2", nargs="?")
     parser.add_argument("seed", nargs="?", type=int)
     args = parser.parse_args()
+    progress_interval = 1
     if any(value is not None for value in (args.pathogen, args.option2, args.seed)):
         if not all(value is not None for value in (args.pathogen, args.option2, args.seed)):
             parser.error("provide all positional arguments: pathogen option2 seed")
         pathogens = [args.pathogen]
         option2s = [args.option2]
         seeds = [args.seed]
+        progress_interval = 100
 
     pools = {}
     for pathogen, option2, seed in zip(pathogens, option2s, seeds):
@@ -360,6 +368,7 @@ if __name__ == "__main__":
             CENSUS_AGE_POP,
             pools[pathogen],
             transform_first_param=TRANSFORM_FIRST_PARAM,
+            progress_interval=progress_interval,
         )
         acceptance_fraction = np.mean(burnin_sampler.acceptance_fraction)
         print(f"Acceptance fraction: {acceptance_fraction:.4f}")
@@ -447,6 +456,7 @@ if __name__ == "__main__":
                 history_samples=history_samples,
                 transform_first_param=TRANSFORM_FIRST_PARAM,
                 startx_in_sampling_space=True,
+                progress_interval=progress_interval,
             )
 
             acceptance_fraction = np.mean(psampler.acceptance_fraction)
