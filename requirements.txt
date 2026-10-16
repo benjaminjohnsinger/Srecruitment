@@ -1,56 +1,47 @@
-appnope==0.1.4
-asttokens==3.0.0
-comm==0.2.2
-contourpy==1.2.1
-corner==2.2.2
-cycler==0.12.1
-debugpy==1.8.12
-decorator==5.1.1
-et-xmlfile==1.1.0
-executing==2.2.0
-fonttools==4.53.1
-h5py==3.12.1
-ipykernel==6.29.5
-ipyparallel==9.0.0
-ipython==8.32.0
-jedi==0.19.2
-joblib==1.4.2
-jupyter_client==8.6.3
-jupyter_core==5.7.2
-kiwisolver==1.4.5
-llvmlite==0.43.0
-matplotlib==3.9.2
-matplotlib-inline==0.1.7
-nest-asyncio==1.6.0
-numba==0.60.0
-numba-scipy==0.4.0
-numpy==1.26.4
-openpyxl==3.1.5
-packaging==24.1
+# Runtime scope: Analyses/Cluster_Programmes/run_gpu.sh (runs fit_opt.py),
+# Analyses/run_mcmc.py, Analyses/plotting.py, and their local imports.
+# Include function-local imports so optional analysis paths remain available.
+# Versions match the locally import-tested environment. NumPy/SciPy must
+# satisfy JAX's requirements (NumPy >= 2.0 and SciPy >= 1.13 for this version).
+# This is a direct-dependency manifest, not a full environment lockfile.
+# GPU jobs require a separately provisioned CUDA-enabled JAX installation;
+# run_gpu.sh activates the cluster's existing jax_env.
+
+# Model fitting, simulation, and shared data handling.
+diffrax==0.7.0
+evosax==0.2.0
+jax==0.9.0.1
+numpy==2.2.6
+optax==0.2.6
 pandas==2.2.2
-parso==0.8.4
-pexpect==4.9.0
-pillow==10.4.0
-platformdirs==4.3.6
-prompt_toolkit==3.0.50
-psutil==6.1.1
-ptyprocess==0.7.0
-pure_eval==0.2.3
-Pygments==2.19.1
-pyparsing==3.1.2
-python-dateutil==2.9.0.post0
-pytz==2024.2
-pyzmq==26.2.1
-sas7bdat==2.2.3
-scikit-learn==1.5.2
-scipy==1.10.1
-six==1.16.0
-stack-data==0.6.3
-threadpoolctl==3.5.0
-tornado==6.4.2
+scipy==1.16.1
+
+# MCMC (including imports required when loading run_mcmc.py).
+emcee==3.1.6
+numpyro==0.19.0
 tqdm==4.67.1
-traitlets==5.14.3
-tslearn==0.6.3
-typing_extensions==4.12.2
-tzdata==2024.1
-wcwidth==0.2.13
+
+# Plotting and optional plotting/sim_grid analysis functions.
+corner==2.2.2
+matplotlib==3.10.7
+scikit-learn==1.5.2
+seaborn==0.13.2
+
+# data_processing.py imports SAS7BDAT and uses pandas.read_excel on .xlsx.
+openpyxl==3.1.5
+sas7bdat==2.2.3
+
+# Dependency usage audit (2026-10-16), relative to the previous requirements:
+# Added missing runtime requirements:
+#   diffrax, emcee, evosax, jax, numpyro, optax, seaborn.
+# Removed explicit pins only: these are still transitive dependencies of the
+# retained packages, installed automatically by pip (based on local metadata):
+#   contourpy, cycler, et-xmlfile, fonttools, joblib, kiwisolver, packaging,
+#   pillow, psutil, Pygments, pyparsing, python-dateutil, pytz, six,
+#   threadpoolctl, typing_extensions, tzdata.
+# Unused by the scoped workflows or their installed dependency closure:
+#   appnope, asttokens, comm, debugpy, decorator, executing, h5py, ipykernel,
+#   ipyparallel, ipython, jedi, jupyter_client, jupyter_core, llvmlite,
+#   matplotlib-inline, nest-asyncio, numba, numba-scipy, parso, pexpect,
+#   platformdirs, prompt_toolkit, ptyprocess, pure_eval, pyzmq, stack-data,
+#   tornado, traitlets, tslearn, wcwidth.
