@@ -98,15 +98,27 @@ def sigmoid_recovery(t, ts, fs, rs, steepness=0.2):
     result = result * (1 - reduction) + transition * reduction
     return result
 
-MOBILITY2020 = pd.read_csv('Data/Raw/Google_mobility_reports/2020_US_Region_Mobility_Report.csv', delimiter=',')
-MOBILITY2021 = pd.read_csv('Data/Raw/Google_mobility_reports/2021_US_Region_Mobility_Report.csv', delimiter=',')
-MOBILITY2022 = pd.read_csv('Data/Raw/Google_mobility_reports/2022_US_Region_Mobility_Report.csv', delimiter=',')
-MOBILITY = pd.concat([MOBILITY2020, MOBILITY2021, MOBILITY2022])
-MOBILITY_CA = MOBILITY.loc[MOBILITY['iso_3166_2_code'] == 'US-CA']
-MOBILITY_CA = MOBILITY_CA.sort_values(by='date')
-MOBILITY_CA.index = (pd.to_datetime(MOBILITY_CA['date'])-pd.to_datetime('1970-01-01')).dt.days
-MOBILITY_CHANGE_NONRESIDENTIAL = MOBILITY_CA[['retail_and_recreation_percent_change_from_baseline','grocery_and_pharmacy_percent_change_from_baseline','parks_percent_change_from_baseline','transit_stations_percent_change_from_baseline','workplaces_percent_change_from_baseline']].mean(axis=1)/100
+from functools import cache
 
-MOBILITY_START = MOBILITY_CHANGE_NONRESIDENTIAL.index[0] + date_to_t('1970-01-01')
-MOBILITY_END = MOBILITY_CHANGE_NONRESIDENTIAL.index[-1] + date_to_t('1970-01-01')
-MOBILITY_CHANGE_JAX = jnp.array(MOBILITY_CHANGE_NONRESIDENTIAL)
+@cache
+def get_mobility_data():
+    reports = pd.concat([
+        pd.read_csv(f"Data/Raw/Google_mobility_reports/{year}_US_Region_Mobility_Report.csv")
+        for year in (2020, 2021, 2022)
+    ])
+    california = reports.loc[reports["iso_3166_2_code"] == "US-CA"].sort_values(by="date")
+    california.index = (
+        pd.to_datetime(california["date"]) - pd.Timestamp("1970-01-01")
+    ).dt.days
+
+    change_nonresidential = california[[
+        "retail_and_recreation_percent_change_from_baseline",
+        "grocery_and_pharmacy_percent_change_from_baseline",
+        "parks_percent_change_from_baseline",
+        "transit_stations_percent_change_from_baseline",
+        "workplaces_percent_change_from_baseline",
+    ]].mean(axis=1) / 100
+
+    start = int(change_nonresidential.index[0])
+    end = int(change_nonresidential.index[-1])
+    return jnp.array(change_nonresidential), start, end

@@ -299,6 +299,7 @@ def load_refined_chain_or_burnin(burnin_sample_path, burnin_log_prob_path, refin
     return saved_samples, saved_log_prob, best_sample, completed_chunks
 
 if __name__ == "__main__":
+
     option1 = "dedupsac"
     NAG = 7
     prefix = "emcee"
@@ -309,10 +310,23 @@ if __name__ == "__main__":
     TRANSFORM_FIRST_PARAM = True
     run_label = "_betat" if TRANSFORM_FIRST_PARAM else ""
 
-    lockdown = "Default"
-    pathogens = ["Adenovirus",]
-    option2s = ["2020-01-01maxagep003",]
-    seeds = [260615,]
+    lockdown = "ExponentialODipp25"
+    pathogens = ["InfluenzaA",]
+    option2s = ["maxagep035",]
+    seeds = [260612,]
+
+    import argparse
+    parser = argparse.ArgumentParser(description="Run MCMC for a pathogen, option2, and seed.")
+    parser.add_argument("pathogen", nargs="?")
+    parser.add_argument("option2", nargs="?")
+    parser.add_argument("seed", nargs="?", type=int)
+    args = parser.parse_args()
+    if any(value is not None for value in (args.pathogen, args.option2, args.seed)):
+        if not all(value is not None for value in (args.pathogen, args.option2, args.seed)):
+            parser.error("provide all positional arguments: pathogen option2 seed")
+        pathogens = [args.pathogen]
+        option2s = [args.option2]
+        seeds = [args.seed]
 
     pools = {}
     for pathogen, option2, seed in zip(pathogens, option2s, seeds):

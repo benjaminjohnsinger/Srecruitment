@@ -417,25 +417,28 @@ def x_to_params(x, pathogen, lockdown, option1, option2, fixed_params = None, im
             RELATIVE_CONTACT = PIECEWISE_CONTACT*(1+SEASONALITY*jnp.cos(2*jnp.pi*((FULL_POINTS-274)/365-OFFSET)))
             n += 7
         elif lockdown == 'Mobility':
+            mobility_change, mobility_start, mobility_end = cm.get_mobility_data()
             FF = [x[n],x[n+1],]
-            contact_factor = 1 + FF[0]*cm.MOBILITY_CHANGE_JAX
+            contact_factor = 1 + FF[0]*mobility_change
             MOBILITY_CONTACT = jnp.ones(len(FULL_POINTS))
-            MOBILITY_CONTACT = MOBILITY_CONTACT.at[cm.MOBILITY_START:cm.MOBILITY_END+1].set(contact_factor)
-            MOBILITY_CONTACT = MOBILITY_CONTACT.at[cm.MOBILITY_END+1:].set(FF[1])
+            MOBILITY_CONTACT = MOBILITY_CONTACT.at[mobility_start:mobility_end+1].set(contact_factor)
+            MOBILITY_CONTACT = MOBILITY_CONTACT.at[mobility_end+1:].set(FF[1])
             RELATIVE_CONTACT = MOBILITY_CONTACT*(1+SEASONALITY*jnp.cos(2*jnp.pi*((FULL_POINTS-274)/365-OFFSET)))
             n += 2
         elif lockdown == 'Mobility2':
+            mobility_change, mobility_start, mobility_end = cm.get_mobility_data()
             FF = [x[n],x[n+1],x[n+2],]
-            contact_factor = 1 + FF[0]*cm.MOBILITY_CHANGE_JAX + FF[1]*cm.MOBILITY_CHANGE_JAX**2
+            contact_factor = 1 + FF[0]*mobility_change + FF[1]*mobility_change**2
             MOBILITY_CONTACT = jnp.ones(len(FULL_POINTS))
-            MOBILITY_CONTACT = MOBILITY_CONTACT.at[cm.MOBILITY_START:cm.MOBILITY_END+1].set(contact_factor)
-            MOBILITY_CONTACT = MOBILITY_CONTACT.at[cm.MOBILITY_END+1:].set(FF[2])
+            MOBILITY_CONTACT = MOBILITY_CONTACT.at[mobility_start:mobility_end+1].set(contact_factor)
+            MOBILITY_CONTACT = MOBILITY_CONTACT.at[mobility_end+1:].set(FF[2])
             RELATIVE_CONTACT = MOBILITY_CONTACT*(1+SEASONALITY*jnp.cos(2*jnp.pi*((FULL_POINTS-274)/365-OFFSET)))
             n += 3
         elif lockdown == "Taube":
-            contact_factor = (2.63692872 + 1.96488539*cm.MOBILITY_CHANGE_JAX + -0.03890451*cm.MOBILITY_CHANGE_JAX**2)/2.63692872
+            mobility_change, mobility_start, mobility_end = cm.get_mobility_data()
+            contact_factor = (2.63692872 + 1.96488539*mobility_change + -0.03890451*mobility_change**2)/2.63692872
             MOBILITY_CONTACT = jnp.ones(len(FULL_POINTS))
-            MOBILITY_CONTACT = MOBILITY_CONTACT.at[cm.MOBILITY_START:cm.MOBILITY_END+1].set(contact_factor)
+            MOBILITY_CONTACT = MOBILITY_CONTACT.at[mobility_start:mobility_end+1].set(contact_factor)
             RELATIVE_CONTACT = MOBILITY_CONTACT*(1+SEASONALITY*jnp.cos(2*jnp.pi*((FULL_POINTS-274)/365-OFFSET)))
         elif "ExponentialFixed" in lockdown:
             FF = [1,0.2]
