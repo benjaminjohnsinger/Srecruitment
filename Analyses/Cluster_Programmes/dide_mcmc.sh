@@ -1,2 +1,2 @@
-. Users/bjsinger/Documents/Srecruitment/.venv/bin/activate
+. /Users/bjsinger/Documents/Srecruitment/.venv/bin/activate
 hipercow task create --cores 32 --exclusive -- hipercow/py/env/default/contents/venv-windows/Scripts/python.exe Analyses/run_mcmc.py InfluenzaA maxagep035 260612
