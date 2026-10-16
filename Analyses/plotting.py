@@ -1373,7 +1373,7 @@ def plot_suppression_rank_heatmap(ax, pathogens, hemisphere='All', tropical="All
         for i in range(len(order)-1):
             for j in range(i, len(order)-1):
                 if not np.isnan(image[j, i]):
-                    ax.text(i, j, f"{image[j, i]*100:.0f}%", ha="center", va="center", color="white", fontsize=6)
+                    ax.text(i, j, f"{image[j, i]*100:.0f}%", ha="center", va="center", color="white", fontsize=6, fontweight="bold")
     # diagonal is NaN
     im = ax.imshow(image, vmin=0.5, vmax=1)
     # set ticks and labels
@@ -2614,7 +2614,7 @@ if __name__ == "__main__":
     # ==========================================
     fig = plt.figure(figsize=(6.5, 4), constrained_layout=True)
     plot_alternative_suppression(fig, flunet_pathogens, colors)
-    plt.savefig("Figures/Figure1.svg", dpi=300, bbox_inches='tight')
+    plt.savefig("Figures/Figure1.pdf", dpi=300, bbox_inches='tight')
     plt.close()
 
     # ==========================================
@@ -2667,7 +2667,7 @@ if __name__ == "__main__":
     axes_B[0, 0].text(-0.7, 1.15, "B", transform=axes_B[0, 0].transAxes, fontsize=16, fontweight="bold")
     axes_C[0].text(-0.7, 1.15, "C", transform=axes_C[0].transAxes, fontsize=16, fontweight="bold")
 
-    plt.savefig("Figures/Figure2.svg", dpi=500, bbox_inches='tight')
+    plt.savefig("Figures/Figure2.pdf", dpi=500, bbox_inches='tight')
     plt.close()
 
 
@@ -2676,7 +2676,7 @@ if __name__ == "__main__":
     # ==========================================
     fig = plt.figure(figsize=(5, 7), layout="constrained")
     plot_age_figure(fig, pathogens, colors, option1, option2s, pruners, seeds, lockdown, NAG, CENSUS_AGE_POP, AGE_GROUP_NAMES, age_adjusted=False, logD=True, samples=400, load_data=True, prefix="")
-    plt.savefig(f"Figures/Figure3.svg", dpi=300)
+    plt.savefig(f"Figures/Figure3.pdf", dpi=300)
     plt.close()
 
     # ==========================================
@@ -2687,7 +2687,7 @@ if __name__ == "__main__":
     run_save_path = "Outputs/sim_grid_lh_n80000_chunk10000_seed260728_lockdownExponentialODipp25_2d"
     fig = plt.figure(figsize=(5.25, 4.5))
     plot_heatmaps_and_best_fit(fig, pathogens, option2s, pruners, seeds, colors, run_save_path, good_simulations, r0_base, fit_line=False)
-    plt.savefig(f"Figures/.svg", dpi=1000)
+    plt.savefig(f"Figures/Figure4.pdf", dpi=1000)
     plt.close()
 
     # fig, axes = plt.subplots(1, 6, figsize=(6.5, 1.5), constrained_layout=True)
