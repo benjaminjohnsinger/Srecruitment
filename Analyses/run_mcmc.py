@@ -308,7 +308,7 @@ if __name__ == "__main__":
 
     option1 = "dedupsac"
     NAG = 7
-    prefix = "emcee"
+    prefix = ""
     from Parameters.census_population import CENSUS_AGE_POP_sac as CENSUS_AGE_POP
 
     n_walkers = 32
@@ -317,8 +317,8 @@ if __name__ == "__main__":
     run_label = "_betat" if TRANSFORM_FIRST_PARAM else ""
 
     lockdown = "ExponentialODipp25"
-    pathogens = ["InfluenzaA",]
-    option2s = ["maxagep035",]
+    pathogens = ["RSV",]
+    option2s = ["maxagep028",]
     seeds = [260612,]
 
     import argparse
@@ -339,7 +339,7 @@ if __name__ == "__main__":
     pools = {}
     for pathogen, option2, seed in zip(pathogens, option2s, seeds):
         pool = Pool(
-            processes=32, 
+            processes=16, 
             initializer=_init_worker, 
             initargs=(pathogen, lockdown, option1, option2, NAG, CENSUS_AGE_POP, TRANSFORM_FIRST_PARAM)
         )
