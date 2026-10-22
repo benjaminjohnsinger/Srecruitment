@@ -3,6 +3,7 @@
 
 import os
 import re
+import emcee
 import jax
 import jax.numpy as jnp
 from matplotlib.patches import Patch
@@ -1860,22 +1861,101 @@ def plot_susceptibility(ax, pathogen, option2, prune, seed, n_samples=100, load_
                                      linewidth=0.5, alpha=0.01)
     print(f"\n", end="")
 
-def plot_mcmc_traces(axes, pathogen, option2, seed, n_walkers=64, prune=0):
-    chain = load_mcmc_chain(pathogen, seed, lockdown, option1, option2, just_chain=True, prune=prune, prefix="")
+def plot_mcmc_traces(axes, pathogen, lockdown, option1, option2, seed, n_walkers=32, prune=0, plotted_prune=0, annotate=True):
+    chain = load_mcmc_chain(pathogen, seed, lockdown, option1, option2, just_chain=True, prune=plotted_prune, prefix="")
     param_names, _ = parameters_names_bounds(pathogen, lockdown, option1, option2, NAG=NAG)
     n_params = len(param_names)
+    further_prune = prune - plotted_prune
+    if annotate:
+        n_iterations = chain.shape[0] // n_walkers
+        chain_3d = chain.reshape(n_iterations, n_walkers, n_params)
+        pruned_chain_3d = chain_3d[further_prune:]
+        # calculate ensemble-aware autocorrelation time and ESS
+        try:
+            autocorr_times = emcee.autocorr.integrated_time(pruned_chain_3d, quiet=True)
+            print("N/50:", (n_iterations-further_prune)/50)
+            print("Autocorrelation times:\n", autocorr_times)
+        except emcee.autocorr.AutocorrError as error:
+            autocorr_times = np.asarray(error.tau)
+            print("Warning: chain may be too short for reliable autocorrelation estimates.")
     for param_idx in range(n_params):
         ax = axes[param_idx]
         for walker_idx in range(n_walkers):
-            ax.plot(chain[walker_idx::n_walkers, param_idx], alpha=0.4)
-        ax.set_title(f"{param_names[param_idx]}")
+            ax.plot(chain[walker_idx::n_walkers, param_idx], 
+                    alpha=0.7, 
+                    linewidth=0.02)
+        ax.set_title(math_names.get(param_names[param_idx], 
+                                    param_names[param_idx]), 
+                    fontsize=8)
+    for param_idx in range(n_params, len(axes)):
+        axes[param_idx].axis('off')
+    
 
-def plot_mcmc_corner(pathogen, lockdown, option1, option2, seed, prune=0):
-    chain = load_mcmc_chain(pathogen, seed, lockdown, option1, option2, just_chain=True, prune=prune, prefix="")
-    print(chain.shape)
-    param_names, _ = parameters_names_bounds(pathogen, lockdown, option1, option2, NAG=NAG)
-    fig = corner.corner(chain, labels=param_names,  show_titles=True, title_fmt=".4f", title_kwargs={"fontsize": 8})
-    plt.savefig(f"Figures/mcmc_corner_{pathogen}_{option2}_{seed}.pdf")
+def plot_mcmc_corner(pathogen, lockdown, option1, option2, seed, filename=None, prune=0):
+    chain = load_mcmc_chain(pathogen,
+                            seed,
+                            lockdown,
+                            option1,
+                            option2,
+                            just_chain=True,
+                            prune=prune,
+                            prefix="")
+    param_names, _ = parameters_names_bounds(pathogen,
+                                             lockdown,
+                                             option1,
+                                             option2,
+                                             NAG=NAG)
+    n_params = len(param_names)
+    fig = plt.figure(figsize=(6.5,6.5))
+    labels = [math_names.get(name, name) for name in param_names]
+    # 1. Adjust global matplotlib font sizes for dense grids
+    plt.rcParams['font.size'] = 8
+    plt.rcParams['axes.labelsize'] = 8
+    plt.rcParams['xtick.labelsize'] = 8
+    plt.rcParams['ytick.labelsize'] = 8
+    # 2. Build the compact corner plot
+    fig = corner.corner(
+        chain,
+        labels=labels,
+        show_titles=False,            # TURN OFF titles (saves massive vertical space)
+        max_n_ticks=0,                 # Restrict to 2 ticks per axis to avoid overlap
+        labelpad=0.05,                 # Pull labels closer to the axes
+        plot_datapoints=False,         # Remove noisy scatter points in the tails
+        plot_density=False,            # Turn off background shading dots
+        fill_contours=True,            # Filled contours render much cleaner when small
+        smooth=1.0,                    # Smooth out jagged MCMC contours
+        contour_kwargs={"linewidths": 0.4},
+        levels=(0.68, 0.95),           # Standard 1-sigma and 2-sigma contours
+        color="k",
+        fig=fig
+    )
+    # Annotate each two-parameter panel with its Pearson correlation.
+    axes = np.asarray(fig.axes).reshape((n_params, n_params))
+    for row in range(1, n_params):
+        for col in range(row):
+            correlation = np.corrcoef(
+                chain[:, col], chain[:, row]
+            )[0, 1]
+            axes[row, col].text(
+                0.05,
+                0.95,
+                f"{correlation:.2f}",
+                transform=axes[row, col].transAxes,
+                ha="left",
+                va="top",
+                fontsize=7,
+                color="r",
+            )
+    # Adjust spacing between subplots
+    fig.subplots_adjust(hspace=0.05, wspace=0.05)
+    # add title
+    fig.suptitle(f"{nice_names.get(pathogen, pathogen)}", fontsize=10)
+    if filename is None:
+        filename = f"Figures/mcmc_corner_{pathogen}_{lockdown}_{option1}_{option2}_{seed}.pdf"
+    plt.savefig(
+        filename,
+        bbox_inches='tight'
+    )
     plt.close(fig)
 
 def get_srel1_from_constrained_immunity(extra_immunity, first_immunity, first_dis_inf_factor):
@@ -2609,624 +2689,14 @@ if __name__ == "__main__":
     seeds = [260612, 260622, 260612, 260612, 260612, 260612,]
     pruners = [100, 3000, 2000, 2200, 100, 100,]
 
-    # ==========================================
-    # Figure 1: Toy Model and FluNet Figure
-    # ==========================================
-    fig = plt.figure(figsize=(6.5, 4), constrained_layout=True)
-    plot_alternative_suppression(fig, flunet_pathogens, colors)
-    plt.savefig("Figures/Figure1.pdf", dpi=300, bbox_inches='tight')
-    plt.close()
 
-    # ==========================================
-    # Figure 2: Fits and Susceptibility Figure
-    # ==========================================
-    sample_size = 400
-    fig = plt.figure(figsize=(6.5,7), layout="constrained")
-    subfigs = fig.subfigures(4, 1, height_ratios=[2.3, 5, 1.15, 0.1])
-
-    axes_A = subfigs[0].subplots(2, 3, sharex=True)
-    plot_fits_and_sus(axes_A, sample_size)
-    subfigs[0].supylabel("Monthly incidence\n(per 100,000)", fontsize=8, x=0.03, va='center', ha='center')
-
-    axes_B = subfigs[1].subplots(7, 6, sharex=False, sharey=False)
-    plot_fits(axes_B, n_samples=sample_size, load_data=False, save_data=True, colors=colors)
-    for ax in axes_B[6, :]:
-        ax.set_xticklabels([])
-
-    axes_C = subfigs[2].subplots(1, 6, sharex=False, sharey=False)
-    for pathogen, option2, prune, seed, ax in zip(pathogens, option2s, pruners, seeds, axes_C):
-        plot_susceptibility(ax, pathogen, option2, prune, seed, n_samples=sample_size)
-        ax.set_xticks(pd.to_datetime([
-            "2016-01-01", "2017-01-01", "2018-01-01", "2019-01-01", "2020-01-01", 
-            "2021-01-01", "2022-01-01", "2023-01-01", "2024-01-01", "2025-01-01"
-        ]))
-        ax.set_xticklabels(["", "2017", "", "2019", "", "2021", "", "2023", "", "2025"], fontsize=6)
-        ax.tick_params(axis='y', labelsize=6)
-        ax.set_ylim(0.5, 1.5)
-        ax.set_yticks([0.5, 1.0, 1.5])
-        for label in ax.get_xticklabels():
-            label.set_rotation(45)
-            label.set_horizontalalignment('right')
-            label.set_transform(label.get_transform() + mtransforms.ScaledTranslation(5 / 72.0, 3 / 72.0, fig.dpi_scale_trans))
-    axes_C[0].set_ylabel("Relative\nsusceptibility", fontsize=6)
-    legend_handles = [
-        Patch(facecolor=color, label=name) 
-        for name, color in zip(nice_age_group_names, hsv_colors)
-    ]
-    subfigs[3].legend(
-        handles=legend_handles,
-        loc="center",
-        ncol=len(nice_age_group_names),
-        fontsize=6,
-        frameon=False,
-        handletextpad=0.4,
-        columnspacing=1.2
-    )
-    # label panels A, B, C
-    axes_A[0, 0].text(-0.35, 1.15, "A", transform=axes_A[0, 0].transAxes, fontsize=16, fontweight="bold")
-    axes_B[0, 0].text(-0.7, 1.15, "B", transform=axes_B[0, 0].transAxes, fontsize=16, fontweight="bold")
-    axes_C[0].text(-0.7, 1.15, "C", transform=axes_C[0].transAxes, fontsize=16, fontweight="bold")
-
-    plt.savefig("Figures/Figure2.pdf", dpi=500, bbox_inches='tight')
-    plt.close()
-
-
-    # ==========================================
-    # Figure 3: WAIFW and age susceptibility
-    # ==========================================
-    fig = plt.figure(figsize=(5, 7), layout="constrained")
-    plot_age_figure(fig, pathogens, colors, option1, option2s, pruners, seeds, lockdown, NAG, CENSUS_AGE_POP, AGE_GROUP_NAMES, age_adjusted=False, logD=True, samples=400, load_data=True, prefix="")
-    plt.savefig(f"Figures/Figure3.pdf", dpi=300)
-    plt.close()
-
-    # ==========================================
-    # Figure 4: HIT and heat-blobs
-    # ==========================================
-    from sim_grid import generate_2d_heatmap_plot
-    good_simulations = [[pathogen, seed, lockdown, option1, option2, prune] for pathogen, seed, option2, prune in zip(pathogens, seeds, option2s, pruners)]
-    run_save_path = "Outputs/sim_grid_lh_n80000_chunk10000_seed260728_lockdownExponentialODipp25_2d"
-    fig = plt.figure(figsize=(5.25, 4.5))
-    plot_heatmaps_and_best_fit(fig, pathogens, option2s, pruners, seeds, colors, run_save_path, good_simulations, r0_base, fit_line=False)
-    plt.savefig(f"Figures/Figure4.pdf", dpi=1000)
-    plt.close()
-
-    # fig, axes = plt.subplots(1, 6, figsize=(6.5, 1.5), constrained_layout=True)
-    # sample_size = 400
-    # for pathogen, option2, prune, seed, ax in zip(pathogens, option2s, pruners, seeds, axes):
-    #     plot_contact(ax, pathogen, option2, prune, seed, n_samples=sample_size)
-    #     ax.set_title(short_names.get(pathogen, pathogen))
-    #     ax.set_ylim(0, 1.2)
-    #     ax.set_xticks(pd.to_datetime(["2016-01-01", "2017-01-01", "2018-01-01", "2019-01-01", "2020-01-01", "2021-01-01", "2022-01-01", "2023-01-01", "2024-01-01", "2025-01-01",]))
-    #     ax.set_xticklabels([])
-    #     ax.tick_params(axis='y', labelsize=6)
-    #     ax.set_xticklabels(["", "2017", "", "2019", "", "2021", "", "2023", "", "2025",], fontsize=6)
-    #     for label in ax.get_xticklabels():
-    #         label.set_rotation(45)
-    #         label.set_horizontalalignment('right')
-    #         label.set_transform(label.get_transform() + mtransforms.ScaledTranslation(5 / 72.0, 3 / 72.0, fig.dpi_scale_trans))
-    #     axes[0].set_ylabel("Contact\nmultiplier", fontsize=6)
-    # plt.savefig(f"Figures/Contact_multipliers_{lockdown}_{option1}.pdf", dpi=300, bbox_inches='tight')
-
-
-
-    ##### KPSC and age incidence figure now in supplementary
-    # fig = plt.figure(figsize=(6.5, 2.5), constrained_layout=True)
-    # gs = fig.add_gridspec(2, 6, height_ratios=[1, 1])
-    # # KPSC plots in top row (row 0)
-    # kpsc_pathogens = ["RSV","Metapneumovirus","Parainfluenza3","Adenovirus","InfluenzaA","InfluenzaB",]
-    # kpsc_axis = np.empty(len(kpsc_pathogens), dtype=object)
-    # # season age plots in row 1
-    # season_age_axes = np.empty(len(kpsc_pathogens), dtype=object)
-    # for i, pathogen in enumerate(kpsc_pathogens):
-    #     incax = fig.add_subplot(gs[0, i])
-    #     kpsc_axis[i] = incax
-    #     # color = colors[i]
-    #     last_pre_time, rebound_time = kpsc_proportion_positive_incidence_plot(
-    #         incax, pathogen=pathogen, AGE_GROUP_NAMES=AGE_GROUP_NAMES, title="",
-    #         color="k", aggregation="MS", factor=100000,
-    #         annotations="simple", definition="", label="Data", hosp=True, dedup=True)
-    #     # shade pink for period of suppression
-    #     incax.axvspan(last_pre_time, rebound_time, color='red', alpha=0.1, linewidth=0)
-    #     incax.set_yticklabels([])
-    #     incax.set_xticklabels([])
-    #     incax.set_xlim(pd.to_datetime("2015-05-01"), pd.to_datetime("2025-10-01"))
-    #     # Remove all spines except bottom
-    #     incax.spines['top'].set_visible(False)
-    #     incax.spines['right'].set_visible(False)
-    #     incax.spines['left'].set_visible(False)
-    #     incax.set_ylabel("")
-    #     incax.set_yticks([])
-    #     if i==0:
-    #         incax.set_ylabel("KPSC", rotation=0, ha='right', labelpad=25)
-    #         incax2 = incax.twinx()
-    #         incax2.set_ylabel("Estimated\n+ve hospitalizations", rotation=90, va='center', fontsize=6)
-    #         incax2.set_yticks([])
-    #         incax2.spines['right'].set_visible(False)
-    #         incax2.spines['left'].set_visible(True)
-    #         incax2.spines['top'].set_visible(False)
-    #         incax2.yaxis.set_label_position('left')
-    #         incax2.yaxis.tick_left()
-    #     incax.set_title(short_names.get(pathogen, pathogen))
-    #     incax.set_xticks(pd.to_datetime(["2016-01-01", "2017-01-01", "2018-01-01", "2019-01-01", "2020-01-01", "2021-01-01", "2022-01-01", "2023-01-01", "2024-01-01", "2025-01-01",]))
-    #     incax.set_xticklabels(["", "2017", "", "2019", "", "2021", "", "2023", "", "2025",], fontsize=6)
-    #     for label in incax.get_xticklabels():
-    #         label.set_rotation(45)
-    #         label.set_horizontalalignment('right')
-    #         label.set_transform(label.get_transform() + mtransforms.ScaledTranslation(5 / 72.0, 3 / 72.0, fig.dpi_scale_trans))
-    #     ageax = fig.add_subplot(gs[1, i])
-    #     season_age_axes[i] = ageax
-    #     plot_relative_age_incidence(ageax, pathogen, group_names=["<1y","<5y"], aggregation="YS-OCT")
-    #     ageax.set_xticklabels(["", "2016/17", "", "2018/19", "", "2020/21", "", "2022/23", "", "2024/25",], fontsize=6)
-    #     ageax.set_xlim(pd.to_datetime("2015-05-01"), pd.to_datetime("2025-10-01"))
-    #     for label in ageax.get_xticklabels():
-    #         label.set_rotation(45)
-    #         label.set_horizontalalignment('right')
-    #         label.set_transform(label.get_transform() + mtransforms.ScaledTranslation(5 / 72.0, 3 / 72.0, fig.dpi_scale_trans))
-    #     ageax.axvspan(last_pre_time, rebound_time, color='red', alpha=0.1, linewidth=0)
-    #     # add grid
-    #     ageax.grid(axis='y', linestyle='-', linewidth=0.5, alpha=0.3)
-    #     ageax.grid(axis='x', linestyle='-', linewidth=0.5, alpha=0.3)
-    #     ageax.set_ylim(0.0, 0.5)
-    #     ageax.set_yticks([0,0.1,0.2,0.3,0.4,0.5])
-    #     ageax.set_yticklabels(["0.0","","","","","0.5"], fontsize=6)
-    #     if i>0:
-    #         ageax.set_yticklabels(["","","","","",""], fontsize=6)
-    # season_age_axes[0].set_ylabel("KPSC", rotation=0, ha='right', labelpad=16)
-    # sax2 = season_age_axes[0].twinx()
-    # sax2.set_ylabel("Proportion of\nhospitalizations", rotation=90, va='center', fontsize=6, labelpad=16)
-    # sax2.set_yticks([])
-    # sax2.spines['right'].set_visible(False)
-    # sax2.spines['left'].set_visible(True)
-    # sax2.spines['top'].set_visible(False)
-    # sax2.yaxis.set_label_position('left')
-    # sax2.yaxis.tick_left()
-    # # put legend in first plot
-    # legend = season_age_axes[-1].legend(loc='best', fontsize=6)
-    # legend.get_frame().set_facecolor('white')
-    # legend.get_frame().set_edgecolor('black')
-    # legend.get_frame().set_alpha(1)
-    # legend.get_frame().set_linewidth(0.5)
-    # legend.get_frame().set_boxstyle('square,pad=0')
-    # kpsc_axis[0].text(-0.5, 1.1, "A", transform=kpsc_axis[0].transAxes, fontsize=16, fontweight="bold")
-    # season_age_axes[0].text(-0.5, 1.1, "B", transform=season_age_axes[0].transAxes, fontsize=16, fontweight="bold")
-    # plt.savefig("Figures/KPSC_and_age_incidence.png", dpi=500)
-
-    # #### sesonal maximum and minimum immunity vs r0 plot
-    # fig, ax = plt.subplots(1,2,figsize=(6.5,3), layout="constrained", sharey=False, sharex=True)
-    # for pathogen, option2, seed, color, prune in zip(pathogens, option2s, seeds, colors, pruners):
-    #     print(pathogen)
-    #     plot_r0_vs_population_immunity(ax[0], pathogen, option2, seed, color, r0_base=15.24, prune=prune, n_samples=2000, summary="min")
-    #     plot_r0_vs_population_immunity(ax[1], pathogen, option2, seed, color, r0_base=15.24, prune=prune, n_samples=2000, summary="max")
-    # for fit_ax in ax:
-    #     x = np.linspace(1, 7, 100)
-    #     y = 1 - 1 / x
-    #     fit_ax.plot(x, y, color='k', linewidth=0.3, zorder=0)
-    #     # label with "1 - 1/R0" in the middle of the line
-    #     fit_ax.text(3.5, 1-1/3.5, r"$1 - \frac{1}{R_0}$", rotation=0, fontsize=11, color='k', ha='right', va='bottom', zorder=1)
-    #     # build custom legend with colored squares
-    #     handles = [plt.Line2D([0], [0], marker='s', color='w', markerfacecolor=color, markersize=8) for color in colors]
-    #     labels = [nice_names.get(pathogen, pathogen) for pathogen in pathogens]
-    #     fit_ax.legend(handles, labels, frameon=False, fontsize=6, loc='lower right')
-    #     fit_ax.set_xscale('log')
-    #     fit_ax.set_xticks([1,2,3,4,5,6,7,])
-    #     fit_ax.set_xticklabels([1,2,3,4,5,6,7,])
-    #     fit_ax.set_xlim(1, 7)
-    #     fit_ax.set_ylim(0, 0.95)
-    #     fit_ax.set_xlabel("Basic reproduction number (log scale)")
-    # ax[0].set_ylabel("Seasonal minimum of\neffective population immunity")
-    # ax[1].set_ylabel("Seasonal maximum of\neffective population immunity")
-    # plt.savefig("Figures/R0_vs_population_immunity_min_max.png", dpi=500)
-
-    ### suppression order heatmaps with tropical and nontropical
-    # fig, ax = plt.subplots(1,3,figsize=(6.5,3), layout="constrained", sharey=True, sharex=True)
-    # plot_suppression_rank_heatmap(ax[0], flunet_pathogens, tropical="All", pvals=False)
-    # ax[0].set_title("All")
-    # plot_suppression_rank_heatmap(ax[1], flunet_pathogens, tropical="Tropical", pvals=False)
-    # ax[1].set_title("Tropical")
-    # im = plot_suppression_rank_heatmap(ax[2], flunet_pathogens, tropical="Nontropical", pvals=False)
-    # ax[2].set_title("Nontropical")
-    # ax[0].set_ylabel("Re-emerging after")
-    # ax[1].set_xlabel("Re-emerging before")
-    # # add colorbar
-    # cbar = fig.colorbar(im, ax=ax.ravel().tolist(), shrink=0.6)
-    # cbar.set_label("Frequency")
-    # plt.savefig("Figures/Suppression_rank_heatmap_tropical.png", dpi=500)
-
-    # # 1) % of all cases occurring in previously-infected individuals
-    # # 2) % of all transmission coming from previously-infected individuals
-    # for i, pathogen, seed, option2, prune in zip(range(6), pathogens, seeds, option2s, pruners):
-    #     # get maximum relative susceptibility
-    #     from likelihood import run_simulation
-    #     _, _x, _ = load_optimization_results("emcee_median_", pathogen, seed, lockdown, option1, option2)
-    #     params = x_to_params(_x, pathogen, lockdown, option1, option2, NAG=NAG)
-    #     solution = run_simulation(params, STATE0, int(POINTS[-1]), POINTS, NAG=NAG)
-    #     values = solution.ys.T
-    #     shaped_values = values[1:, :].reshape((1+2*N_S, NAG, -1))
-    #     # only pre-pandemic
-    #     shaped_values = shaped_values[:, :, (POINTS < date_to_t('2020-03-01'))]
-    #     infectious = shaped_values[1:2*N_S:2, :, :]
-    #     susceptible = shaped_values[0:2*N_S:2, :, :]
-    #     all_infectious = (params[7][:, :, None] * infectious).sum(axis=0)
-    #     infected_before = infectious.copy()
-    #     infected_before = infected_before.at[0].set(0)
-    #     all_infectious_before = (params[7][:, :, None] * infected_before).sum(axis=0)
-    #     population_size = calculate_population_size(values, NAG=NAG)[POINTS < date_to_t('2020-03-01')]
-    #     foi_matrix = params[4] * params[3][:, :, None] * all_infectious[None, :, :] / jnp.sum(population_size, axis=1)[None, None, :]
-    #     infections_matrix = params[6][:, None, None, None] * foi_matrix[None, :, :, :] * susceptible[:, :, None, :]
-    #     foi_matrix_before = params[4] * params[3][:, :, None] * all_infectious_before[None, :, :] / jnp.sum(population_size, axis=1)[None, None, :]
-    #     infections_matrix_before = params[6][:, None, None, None] * foi_matrix_before[None, :, :, :] * susceptible[:, :, None, :]
-
-    #     infected_infected_before = (infectious[1:].sum(axis=(0,1)) / infectious.sum(axis=(0,1))).mean()
-    #     infections_from_infected_before = (infections_matrix_before.sum(axis=(0,1)) / infections_matrix.sum(axis=(0,1))).mean()
-    #     print(f"{pathogen}: {infected_infected_before:.4f}, {infections_from_infected_before:.4f}")
-
-
-
-    # susceptibility by age pre mid and post figure
-    # medians_and_cis = get_age_susceptibility_over_time(pathogens, seeds, lockdown, option1, option2s, pruners)
-
-    # pre_median, pre_lower, pre_upper = medians_and_cis[:, :, :, 0]
-    # mid_median, mid_lower, mid_upper = medians_and_cis[:, :, :, 1]
-    # post_median, post_lower, post_upper = medians_and_cis[:, :, :, 2]
-
-    # fig, axes = plt.subplots(2, 3, figsize=(6.5, 2), sharey=True, sharex=True)
-    # for i, pathogen in enumerate(pathogens):
-    #     ax = axes[i // 3, i % 3]
-    #     ax.scatter(np.arange(len(AGE_GROUP_NAMES))-0.1, pre_median[i], color='k', label="2017-07-01", marker='s', s=3)
-    #     ax.scatter(np.arange(len(AGE_GROUP_NAMES)), mid_median[i], color='hotpink', label="2021-07-01", marker='s', s=3)
-    #     ax.scatter(np.arange(len(AGE_GROUP_NAMES))+0.1, post_median[i], color='silver', label="2024-07-01", marker='s', s=3)
-    #     for ag in range(len(AGE_GROUP_NAMES)):
-    #         ax.plot([ag-0.1, ag-0.1], [pre_lower[i, ag], pre_upper[i, ag]], color='k', linewidth=0.7)
-    #         ax.plot([ag, ag], [mid_lower[i, ag], mid_upper[i, ag]], color='hotpink', linewidth=0.7)
-    #         ax.plot([ag+0.1, ag+0.1], [post_lower[i, ag], post_upper[i, ag]], color='silver', linewidth=0.7)
-    #     ax.set_title(short_names.get(pathogen, pathogen))
-    #     ax.set_xticks(np.arange(len(AGE_GROUP_NAMES)))
-    #     ax.set_xticklabels(AGE_GROUP_NAMES, rotation=45, ha='right', fontsize=6)
-    #     ax.grid(axis='y', linestyle='-', linewidth=0.5, alpha=0.3)
-    #     ax.grid(axis='x', linestyle='-', linewidth=0.5, alpha=0.3)
-    #     ax.tick_params(axis='y', labelsize=6)
-    # legend = axes[0,-1].legend(fontsize=6,)
-    # legend.get_frame().set_facecolor('white')
-    # legend.get_frame().set_edgecolor('black')
-    # legend.get_frame().set_alpha(1)
-    # legend.get_frame().set_linewidth(0.5)
-    # legend.get_frame().set_boxstyle('square,pad=0')
-    # # increase whitespace between rows
-    # plt.subplots_adjust(hspace=0.4)
-    # plt.savefig("Figures/age_susceptibility_by_times2test.png", dpi=300, bbox_inches='tight')
-    
-
-    ## age differences over time
-    # age_inc = np.zeros((len(pathogens), 10, 3))
-
-    # for pathogen in pathogens:
-    #     _, ax = plt.subplots(figsize=(4, 3))
-    #     cum_incidence = plot_relative_age_incidence(ax, pathogen, group_names=["<1y","<5y"], aggregation="YS-OCT")
-    #     inc_under1 = cum_incidence["3-11m"]
-    #     inc_under5 = cum_incidence["1-4y"]
-    #     total_inc = cum_incidence[">=65y"]
-    #     age_inc[pathogens.index(pathogen), :, 0] = np.floor(inc_under1)
-    #     age_inc[pathogens.index(pathogen), :, 1] = np.floor(inc_under5)
-    #     age_inc[pathogens.index(pathogen), :, 2] = np.floor(total_inc)
-
-    # print(age_inc[0,:,1:])
-
-    # import statsmodels.api as sm
-
-    # for i, pathogen in enumerate(pathogens):
-    #     # 2. Transform to [successes, failures] for statsmodels
-    #     successes = age_inc[i,:, 0]
-    #     totals = age_inc[i,:, -1]
-    #     proportions = successes / totals
-
-    #     baseline_prop = proportions[0:5]
-    #     baseline_totals = totals[0:5]
-
-    #     results = []
-
-    #     # 3. Loop through the test years
-    #     for j in range(6, 10):
-    #         test_prop = proportions[j:j+1]
-    #         test_totals = totals[j:j+1]
-            
-    #         # Combine baseline with the 1 test year
-    #         endog = np.concatenate((baseline_prop, test_prop))
-    #         weights = np.concatenate((baseline_totals, test_totals))
-            
-    #         # Create the predictor variable
-    #         exog = np.array([0, 0, 0, 0, 0, 1])
-    #         exog = sm.add_constant(exog) 
-            
-    #         # 4. Fit the model using var_weights
-    #         model = sm.GLM(endog, exog, family=sm.families.Binomial(), var_weights=weights)
-    #         fit = model.fit(scale='X2')
-
-    #         # 5. Extract Predictions and 95% Confidence Intervals
-    #         # exog=[1, 0] represents the baseline, exog=[1, 1] represents the test year
-    #         pred_base = fit.get_prediction([1, 0]).summary_frame(alpha=0.05)
-    #         pred_test = fit.get_prediction([1, 1]).summary_frame(alpha=0.05)
-            
-    #         base_mean = pred_base['mean'].values[0]
-    #         base_ci_low = pred_base['mean_ci_lower'].values[0]
-    #         base_ci_upp = pred_base['mean_ci_upper'].values[0]
-            
-    #         test_mean = pred_test['mean'].values[0]
-    #         test_ci_low = pred_test['mean_ci_lower'].values[0]
-    #         test_ci_upp = pred_test['mean_ci_upper'].values[0]
-            
-    #         p_val = fit.pvalues[1] 
-    #         dispersion = fit.scale
-            
-    #         results.append({
-    #             'Test Year': j,
-    #             'Baseline': f"{base_mean:.1%}",
-    #             'Base 95% CI': f"[{base_ci_low:.1%} - {base_ci_upp:.1%}]",
-    #             'Test Prop': f"{test_mean:.1%}",
-    #             'Test 95% CI': f"[{test_ci_low:.1%} - {test_ci_upp:.1%}]",
-    #             'Dispersion': round(dispersion, 2),
-    #             'P-Value': round(p_val, 4),
-    #             'Sig.': "Yes" if p_val < 0.05 else "No"
-    #         })
-
-    #     # 5. Display the results
-    #     results_df = pd.DataFrame(results)
-    #     print(f"\nResults for {pathogen}:")
-    #     print(results_df.to_string(index=False))
-
-    # Regression
-    # r0srels = np.zeros((6, 3))
-    # seasonwane = np.zeros((6,3))
-    # ageobssect = np.zeros((6,3))
-    # badageobssect = np.zeros((6,3))
-    # all_x = np.zeros((6, 21))
-    # suppression = np.zeros(6)
-    # excess_sus = np.zeros(6)
-
-    # transmission_under5 = np.zeros(6)
-    # transmission_under18 = np.zeros(6)
-
-    # from sim_grid import extract_target_value_from_data
-
-    # for i, pathogen, seed, option2, prune in zip(range(6), pathogens, seeds, option2s, pruners):
-        # x = consistent_x_from_DE(pathogen, lockdown, option1, option2, seed, NAG=NAG, prefix="emcee_median_")
-        # r0 = np.log(r0_base * x[2] / x[0])
-        # # find srel1 and srel2
-        # srel1 = x[7]
-        # srel2 = x[8]
-        # r0srels[i,:] = [r0, srel1, srel2]
-        # # find seasonality, offset, and waning
-        # seasonwane[i,:] = [x[3], x[4], x[6]]
-        # ageobssect[i,:] = [x[14], x[15], x[-1]]
-        # badageobssect[i,:] = [x[17], x[18], x[19]]
-        # all_x[i,:] = x
-        # all_x[i,2] = np.log(all_x[i,2])
-        # # get suppression time
-        # suppression[i] = extract_target_value_from_data(pathogen, "suppression_length")
-        # # get maximum relative susceptibility
-        # from likelihood import run_simulation
-        # _, _x, _ = load_optimization_results("emcee_median_", pathogen, seed, lockdown, option1, option2)
-        # params = x_to_params(_x, pathogen, lockdown, option1, option2, NAG=NAG)
-        # solution = run_simulation(params, STATE0, int(POINTS[-1]), POINTS, NAG=NAG)
-        # population_size = calculate_population_size(solution.ys.T, NAG=NAG)
-        # sus = susceptibility(solution, params).sum(axis=1)/population_size.sum(axis=1)
-        # rel_sus = sus / sus.mean()
-        # excess_sus[i] = rel_sus.max()
-
-    #     print(option1, option2)
-    #     inf_matrix, _ = get_infection_matrix(pathogen, seed, lockdown, option1, option2, NAG, CENSUS_AGE_POP, prune=prune, samples=None, hospitalizations=False, prefix="emcee_median_")
-    #     transmission_under5[i] = inf_matrix[:,:3].sum() / inf_matrix.sum()
-    #     transmission_under18[i] = inf_matrix[:,:4].sum() / inf_matrix.sum()
-    # print(transmission_under5)
-    # print("Fold-difference under 5:", transmission_under5.max() / transmission_under5.min())
-    # print(transmission_under18)
-    # print("Fold-difference under 18:", transmission_under18.max() / transmission_under18.min())
-    
-    # # linear regression of suppression vs r0 and srels
-    # from sklearn.linear_model import LinearRegression
-    # X = r0srels
-    # y = suppression
-    # # scale X and y to have mean 0 and std 1
-    # X = (X - X.mean(axis=0)) / X.std(axis=0)
-    # y = (y - y.mean()) / y.std()
-    # reg = LinearRegression().fit(X, y)
-    # print(f"Regression coefficients: {reg.coef_}, intercept: {reg.intercept_}")
-    # print(f"R^2: {reg.score(X, y)}")
-
-    # # scale X and excess_sus to have mean 0 and std 1
-    # y = (excess_sus - excess_sus.mean()) / excess_sus.std()
-    # susreg = LinearRegression().fit(X, y)
-    # print(f"Regression coefficients (excess susceptibility): {susreg.coef_}, intercept: {susreg.intercept_}")
-    # print(f"R^2: {susreg.score(X, y)}")
-
-    # X = (seasonwane - seasonwane.mean(axis=0)) / seasonwane.std(axis=0)
-    # y = (suppression - suppression.mean()) / suppression.std()
-    # reg2 = LinearRegression().fit(X, y)
-    # print(f"Regression coefficients (seasonality, offset, waning): {reg2.coef_}, intercept: {reg2.intercept_}")
-    # print(f"R^2: {reg2.score(X, y)}")
-
-    # y = (excess_sus - excess_sus.mean()) / excess_sus.std()
-    # susreg2 = LinearRegression().fit(X, y)
-    # print(f"Regression coefficients (excess susceptibility): {susreg2.coef_}, intercept: {susreg2.intercept_}")
-    # print(f"R^2: {susreg2.score(X, y)}")
-
-    # X = (ageobssect - ageobssect.mean(axis=0)) / ageobssect.std(axis=0)
-    # y = (suppression - suppression.mean()) / suppression.std()
-    # reg3 = LinearRegression().fit(X, y)
-    # print(f"Regression coefficients (age_obs1, age_obs2, age_obs7): {reg3.coef_}, intercept: {reg3.intercept_}")
-    # print(f"R^2: {reg3.score(X, y)}")
-    # y = (excess_sus - excess_sus.mean()) / excess_sus.std()
-    # susreg3 = LinearRegression().fit(X, y)
-    # print(f"Regression coefficients (excess susceptibility): {susreg3.coef_}, intercept: {susreg3.intercept_}")
-    # print(f"R^2: {susreg3.score(X, y)}")
-
-    # X = (badageobssect - badageobssect.mean(axis=0)) / badageobssect.std(axis=0)
-    # y = (suppression - suppression.mean()) / suppression.std()
-    # reg4 = LinearRegression().fit(X, y)
-    # print(f"Regression coefficients (bad_age_obs1, bad_age_obs2, bad_age_obs3): {reg4.coef_}, intercept: {reg4.intercept_}")
-    # print(f"R^2: {reg4.score(X, y)}")
-    # y = (excess_sus - excess_sus.mean()) / excess_sus.std()
-    # susreg4 = LinearRegression().fit(X, y)
-    # print(f"Regression coefficients (excess susceptibility): {susreg4.coef_}, intercept: {susreg4.intercept_}")
-    # print(f"R^2: {susreg4.score(X, y)}")
-
-    # # ElasticNet version
-    # from sklearn.linear_model import ElasticNet
-    # from sklearn.preprocessing import StandardScaler
-
-    # scaler = StandardScaler()
-    # all_x_scaled = scaler.fit_transform(all_x)
-
-    # for alpha in 10**(np.linspace(-1, 3, 100)):
-    #     en = ElasticNet(alpha=alpha, l1_ratio=1).fit(all_x_scaled, suppression)
-    #     if np.sum(np.abs(en.coef_)>0)==4:
-    #         print(f"ElasticNet coefficients (all parameters) for alpha={alpha}: {en.coef_}, intercept: {en.intercept_}")
-    #         print(f"R^2: {en.score(all_x_scaled, suppression)}")
-    #         break
-    #     else:
-    #         print(alpha, np.sum(np.abs(en.coef_)>0))
-
-    # for alpha in 10**(np.linspace(-5, 0, 100)):
-    #     susen = ElasticNet(alpha=alpha, l1_ratio=1).fit(all_x_scaled, excess_sus)
-    #     if np.sum(np.abs(susen.coef_)>0)==4:
-    #         print(f"ElasticNet coefficients (excess susceptibility) for alpha={alpha}: {susen.coef_}, intercept: {susen.intercept_}")
-    #         print(f"R^2: {susen.score(all_x_scaled, excess_sus)}")
-    #         break
-    #     else:
-    #         print(alpha, np.sum(np.abs(susen.coef_)>0))
-    # # en3 = ElasticNet(alpha=0.2, l1_ratio=0.5).fit(all_x, suppression)
-    # # print(f"ElasticNet coefficients (all parameters): {en3.coef_}, intercept: {en3.intercept_}")
-    # # print(f"R^2: {en3.score(all_x, suppression)}")
-    # # susen3 = ElasticNet(alpha=0.01, l1_ratio=0.5).fit(all_x, excess_sus)
-    # # print(f"ElasticNet coefficients (excess susceptibility): {susen3.coef_}, intercept: {susen3.intercept_}")
-    # # print(f"R^2: {susen3.score(all_x, excess_sus)}")
-
-    ### plotting population susceptibility
-    # fig, fit_ax = plt.subplots(1, 1, figsize=(3.5, 3.5), layout="constrained", sharex=False, sharey=False)
-    # r0_values_by_pathogen = {}
-    # immunity_values_by_pathogen = {}
-    # for pathogen, option2, seed, color in zip(pathogens, option2s, seeds, colors):
-    #     start_time = time.time()
-    #     print(f"plotting parameter scatter for {pathogen}...")
-    #     r0_values, immunity_values = plot_r0_vs_population_immunity(fit_ax, pathogen, option2, seed, color,n_samples=10000)
-    #     r0_values_by_pathogen[pathogen] = r0_values
-    #     immunity_values_by_pathogen[pathogen] = immunity_values
-    #     end_time = time.time()
-    #     print(f"Finished plotting parameter scatter for {pathogen} in {end_time - start_time:.2f} seconds.")
-    # x = np.linspace(1, 10, 100)
-    # y = 1 - 1 / x
-    # fit_ax.plot(x, y, color='k', linewidth=0.5, zorder=0)
-    # # label with "1 - 1/R0" in the middle of the line
-    # fit_ax.text(3.5, 1-1/3.5, r"$1 - \frac{1}{R_0}$", rotation=0, fontsize=11, color='k', ha='right', va='bottom', zorder=1)
-    # # build custom legend with colored squares
-    # handles = [plt.Line2D([0], [0], marker='s', color='w', markerfacecolor=color, markersize=8) for color in colors]
-    # labels = [nice_names.get(pathogen, pathogen) for pathogen in pathogens]
-    # fit_ax.legend(handles, labels, frameon=False, fontsize=6, loc='lower right')
-    # fit_ax.set_xscale('log')
-    # fit_ax.set_xticks([1,2,3,4,5,6,7,8,9,10])
-    # fit_ax.set_xticklabels([1,2,3,4,5,6,7,8,9,10])
-    # fit_ax.set_xlim(1, 10)
-    # fit_ax.set_ylim(0, 0.95)
-    # fit_ax.set_xlabel("Basic reproduction number (log scale)")
-    # fit_ax.set_ylabel("Seasonal average population immunity to infection")
-    # plt.savefig(f"Figures/r0_vs_mean_population_immunity_{lockdown}.png", dpi=300)
-    
-    # ### pre-2020 table
-    # lockdown = "Default"
-    # pathogens = ["RSV","Metapneumovirus","Parainfluenza3","Adenovirus","InfluenzaA","InfluenzaB",]
-    # option2s = ["2020-01-01maxagep028","2020-01-01fixage0maxagep006","2020-01-01maxagep004","2020-01-01maxagep003","2020-01-01maxagep035","2020-01-01maxagep035",]
-    # seeds = [260615, 260624, 260615, 260615, 260615, 260615,]
-    # pruners = [100, 100, 400, 400, 200, 100]
-
-    # print_parameter_table(pathogens, option2s, seeds, pruners)
-
-    # fig, axes = plt.subplots(3, 2, figsize=(6.5, 6.5), layout="constrained", sharex=False, sharey=False)
-    # plot_phase_diagrams_from_chains(axes.flatten(), pathogens, option2s, seeds, lockdown, option1, n_samples=1, prune=0, no_lockdown=True)
-    # plot_phase_diagrams_from_chains(axes.flatten(), pathogens, option2s, seeds, lockdown, option1, n_samples=1, prune=0, no_lockdown=False)
-    # plt.savefig(f"Figures/phase_diagrams_w_no_lockdown.png", dpi=300)
-
-    # fig, axes = plt.subplots(3, 2, figsize=(6.5, 6.5), layout="constrained", sharex=False, sharey=False)
-    # plot_phase_diagram_distance(axes.flatten(), pathogens, option2s, seeds, lockdown, option1, n_samples=400, prune=100)
-    # plt.savefig(f"Figures/phase_diagram_proportion_distance_w_exp_fit_logi_normed.png", dpi=300)
-
-    # fig, axes = plt.subplots(7, 6, figsize=(6.5, 6.5), sharex=False, sharey=False)
-    # arrange_phase_plots(fig, axes, pathogens, option2s, seeds, lockdown, option1)
-    # plt.tight_layout()
-    # plt.savefig(f"Figures/phase_diagrams_{lockdown}_age.pdf", dpi=300)
-
-
-    # #### perturbation analysis
-    # from likelihood import run_simulation
-    # perturbations = np.linspace(0,1,30)*0.5
-    # PERIOD = pd.date_range(start=pd.to_datetime('2015-07-04'), end=pd.to_datetime('2025-05-01'), freq='MS')
-    # POINTS = np.array(date_to_t(PERIOD))
-    # anchor_t = date_to_t(pd.to_datetime("2020-01-01")) - start_idx
-    # anchor_idx = int(np.searchsorted(POINTS, anchor_t, side='right'))-1
-    # print(anchor_idx)
-    # from sim_grid import suppression_duration_single_series
-
-    # samples_per_step = 5000
-    
-    # durations = np.zeros((len(pathogens), len(perturbations), samples_per_step))
-
-    # for pi, perturbation in enumerate(perturbations):
-    #     print(pi)
-    #     random_perturbation = np.random.normal(1, perturbation, size=samples_per_step)
-    #     for pathogen, seed, option2, prune in zip(pathogens, seeds, option2s, pruners):
-    #         _, _, _, p_time_to_obs, _ = pathogen_parameters(pathogen, import_multiplier=1e-9, incidence_data=False, hosp=True, NAG=NAG, dedup=True)
-    #         chain = load_mcmc_chain(pathogen, seed, lockdown, option1, option2, just_chain=True, prune=prune, prefix="")
-    #         x_samples = jnp.asarray(chain[np.random.choice(chain.shape[0], size=samples_per_step, replace=False), :])
-    #         r1_idx = 6 + ("RSV" not in pathogen) + ("Influenza" not in pathogen)
-    #         r1 = x_samples[:, r1_idx]
-    #         x_samples = x_samples.at[:, r1_idx].set(r1 * random_perturbation)
-    #         def suppression_duration_for_pathogen(x):
-    #             params = x_to_params(x, pathogen, lockdown, option1, option2, NAG=NAG)
-    #             solution = run_simulation(params, STATE0, int(POINTS[-1]), POINTS, NAG=NAG)
-    #             values = solution.ys.T
-    #             trajectory = jnp.diff(values[-NAG:,:], axis=1).T
-    #             obs_summed_age = trajectory.sum(axis=1)
-    #             duration = suppression_duration_single_series(obs_summed_age, anchor_idx)
-    #             return jnp.where(jnp.isnan(duration), 0, duration)
-    #         durations[pathogens.index(pathogen), pi, :] = jax.jit(jax.vmap(suppression_duration_for_pathogen))(x_samples)
-    # # for each sample and perturbation, find the order of the durations
-    # durations_ordinal = np.argsort(durations, axis=0)
-    # canonical_order = np.array([3,2,0,1,4,5])
-    # # measure distance from canonical order for each perturbation
-    # distances = np.mean(durations_ordinal != canonical_order[:, None, None], axis=(0,2))
-    # # plot distance against perturbation
-    # fig, ax = plt.subplots(figsize=(3.5, 3.5), layout="constrained")
-    # ax.plot(perturbations, distances, color='k')
-    # ax.set_xlabel("Perturbation to r1")
-    # ax.set_ylabel("Difference from canonical order")
-    # plt.savefig(f"Figures/suppression_duration_order_sensitivity_r1_correlated.png", dpi=300)
-    # distances_f1 = np.genfromtxt("Data/Processed/saved_f1_random_perturbation_distances.csv")
-    # distances_seas = np.genfromtxt("Data/Processed/saved_season_random_perturbation_distances.csv")
-    # fig, ax = plt.subplots(1,2,figsize=(6.5, 3), layout="constrained", sharey=True)
-    # x = 1 + np.linspace(0,1,30)*0.5
-    # ax[1].plot(x, distances_f1, color='k')
-    # ax[1].set_xlabel("Perturbation to NPI sensitivity ($f$)")
-    # ax[1].set_ylabel("Difference from observed order")
-    # x = 1 + np.linspace(0,1,100)*0.5
-    # ax[0].plot(x, distances_seas, color='k')
-    # ax[0].set_xlabel("Perturbation to seasonal forcing amplitude ($A$)")
-    # ax[0].set_ylabel("Difference from observed order")
-    # plt.savefig(f"Figures/suppression_duration_order_sensitivity_r1_seas.png", dpi=300)
-
-
-    # #### correlation matrix difference figure
-    # fig, axes = plt.subplots(3, 2, figsize=(5, 6.5), layout="constrained", sharex=False, sharey=False)
-    # alt_pruners = [100, 100, 400, 400, 200, 100]
-    # for index, pathogen, option2, seed, prune, ax in zip(range(6), pathogens, option2s, seeds, pruners, axes.flatten()):
-    #     print(f"Difference measures for {pathogen}...")
-    #     chain2 = load_mcmc_chain(pathogen, seed, lockdown, option1, option2, just_chain=True, prune=prune, prefix="")
-    #     chain1 = load_mcmc_chain(pathogen, [260615, 260624][pathogen=="Metapneumovirus"], ["Default", "ExponentialODipp25"][pathogen=="Metapneumovirus"], option1, "2020-01-01"+option2, just_chain=True, prune=alt_pruners[index], prefix="")
-    #     param_names1, _ = parameters_names_bounds(pathogen, "Default", "dedupsac", "2020-01-01"+option2, NAG=NAG)
-    #     param_names2, _ = parameters_names_bounds(pathogen, lockdown, "dedupsac", option2, NAG=NAG)
-    #     select_param_names = [param_name for param_name in param_names1 if param_name in param_names2]
-    #     compare_mcmc_chains(chain1, chain2, param_names1, param_names2, select_param_names)
-    #     frob_norm_diff = plot_correlation_matrix_difference(ax, chain1, chain2, param_names1, param_names2, select_param_names)
-    #     ax.set_title(short_names.get(pathogen, pathogen)+str(f" ({frob_norm_diff:.3f})"), fontsize=8)
-    # plt.savefig(f"Figures/correlation_matrix_difference_DESnooker.png", dpi=300)
-
+    # # ==========================================
+    # # Figure 1: Toy Model and FluNet Figure
+    # # ==========================================
+    # fig = plt.figure(figsize=(6.5, 4), constrained_layout=True)
+    # plot_alternative_suppression(fig, flunet_pathogens, colors)
+    # plt.savefig("Figures/Figure1.pdf", dpi=300, bbox_inches='tight')
+    # plt.close()
 
     # # ==========================================
     # # Figure 2: Fits and Susceptibility Figure
@@ -3278,83 +2748,692 @@ if __name__ == "__main__":
     # axes_B[0, 0].text(-0.7, 1.15, "B", transform=axes_B[0, 0].transAxes, fontsize=16, fontweight="bold")
     # axes_C[0].text(-0.7, 1.15, "C", transform=axes_C[0].transAxes, fontsize=16, fontweight="bold")
 
-    # plt.savefig("Figures/fits_figure_combined.pdf", dpi=500, bbox_inches='tight')
+    # plt.savefig("Figures/Figure2.pdf", dpi=500, bbox_inches='tight')
+    # plt.close()
 
-    # # # plot_mcmc_corner("InfluenzaB", "Default", "dedupsac", "2020-01-01maxagep035", "260615", prune=0)
 
-    # # # fig, ax = plt.subplots(figsize=(3,3))
-    # # # im = plot_suppression_rank_heatmap(ax, flunet_pathogens)
-    # # # # ax.set_title("How often does y re-emerge before x?")
-    # # # ax.set_ylabel("How often does...")
-    # # # ax.set_xlabel("re-emerge after ...?")
-    # # # plt.tight_layout()
-    # # # plt.savefig(f"Figures/suppression_rank_heatmap.png", dpi=300)
-
-    # # # ## plot MCMC corners and traces for all pathogens
-    # # # for pathogen, option2, seed in zip(pathogens, option2s, seeds):
-    # # #     print(pathogen, option2, seed)
-    # # #     plot_mcmc_corner(pathogen, option2, seed, prune=10000)
-    # # #     print(f"plotting MCMC traces for {pathogen}...")
-    # # #     fig, axes = plt.subplots(4, 4, figsize=(13.3,7.5), sharex=True)
-    # # #     # Calculate this once to avoid repeating the function call
-    # # #     n_params = len(parameters_names_bounds(pathogen, lockdown, option1, option2, NAG=NAG)[0])
-    # # #     plot_mcmc_traces(axes.flatten(), pathogen, option2, seed, prune=0)
-    # # #     fig.suptitle(f"MCMC traces for {nice_names.get(pathogen, pathogen)}", fontsize=16)
-    # # #     for i, ax in enumerate(axes.flatten()):
-    # # #         if i >= n_params:
-    # # #             ax.axis('off')
-    # # #     for col in range(axes.shape[1]):
-    # # #         for row in reversed(range(axes.shape[0])):
-    # # #             flat_idx = row * axes.shape[1] + col
-    # # #             if flat_idx < n_params:
-    # # #                 axes[row, col].tick_params(labelbottom=True)
-    # # #                 axes[row, col].set_xlabel("Iteration number")
-    # # #                 break
-    # # #     plt.tight_layout()
-    # # #     plt.savefig(f"Figures/mcmc_traces_{pathogen}_{option2}_{seed}_slide.png", dpi=300)
-    # # #     plt.close()
-
-    # ## Generate supplemental figures of all FluNet timeseries
-    # directory_path = "Data/Processed/FluNetTimeseries/"
-    # countries = []
-    # for filename in os.listdir(directory_path):
-    #     if filename.endswith(".csv"):
-    #         country = filename.split("__")[0]
-    #         if country not in countries:
-    #             countries.append(country)
-    # countries.sort()
-    # # iterate over chunks of ten countries and plot their FluNet data
-    # # for i in range(0, len(countries), 15):
-    # #     fig, axes = plt.subplots(min(15, len(countries) - i), 6, figsize=(6.5,9))
-    # #     countries_chunk = countries[i:i+15]
-    # #     plot_FluNet_chunk(axes, countries_chunk)
-    # #     plt.tight_layout()
-    # #     plt.savefig(f"Figures//FluNetTimeseries_{countries[i]}_to_{countries[min(i+14, len(countries)-1)]}.png", dpi=300)
-
-    # # ## Generate Figure 2: age-structured fits figure
-    # # fig, axes = plt.subplots(7, 6, figsize=(6.5,6.5), layout="constrained")
-    # # plot_fits(axes, n_samples=400, load_data=True)
-    # # fig.text(0.001, 0.5, 'Estimated incidence of hospitalization per 100k members', va='center', rotation='vertical')
-    # # plt.savefig(f"Figures/age_structured_fits.png", dpi=300)
-
-    # # # ## Generate Figure 3: age infection figure
+    # # ==========================================
+    # # Figure 3: WAIFW and age susceptibility
+    # # ==========================================
     # fig = plt.figure(figsize=(5, 7), layout="constrained")
     # plot_age_figure(fig, pathogens, colors, option1, option2s, pruners, seeds, lockdown, NAG, CENSUS_AGE_POP, AGE_GROUP_NAMES, age_adjusted=False, logD=True, samples=400, load_data=True, prefix="")
-    # plt.savefig(f"Figures/Figure3.png", dpi=300)
+    # plt.savefig(f"Figures/Figure3.pdf", dpi=300)
+    # plt.close()
 
-    # # Generate Figure 4: immunity cascade figure
-    # fig, axes = plt.subplots(6,7, figsize=(4, 5), layout="constrained", sharex=False, sharey=False)
-    # plot_immunity_cascade(axes, n_samples=400, save_data=True, kpsc_incidence=True)
-    # for ax in axes[-1,:]:
-    #     ax.set_xticklabels(["No imm.", "+ I. exp.", "+ D. exp.", "+ D. age"][::-1], fontsize=6, rotation=90, ha='center')
-    # plt.savefig(f"Figures/immunity_cascade_{lockdown}_log_twopart.png", dpi=300)
-
-
-    # # Generate Figure 5: age group heatmaps and line of best fit
+    # # ==========================================
+    # # Figure 4: HIT and heat-blobs
+    # # ==========================================
     # from sim_grid import generate_2d_heatmap_plot
     # good_simulations = [[pathogen, seed, lockdown, option1, option2, prune] for pathogen, seed, option2, prune in zip(pathogens, seeds, option2s, pruners)]
     # run_save_path = "Outputs/sim_grid_lh_n80000_chunk10000_seed260728_lockdownExponentialODipp25_2d"
     # fig = plt.figure(figsize=(5.25, 4.5))
     # plot_heatmaps_and_best_fit(fig, pathogens, option2s, pruners, seeds, colors, run_save_path, good_simulations, r0_base, fit_line=False)
-    # plt.savefig(f"Figures/heatblobs.pdf", dpi=1000)
+    # plt.savefig(f"Figures/Figure4.pdf", dpi=1000)
     # plt.close()
+
+    # # fig, axes = plt.subplots(1, 6, figsize=(6.5, 1.5), constrained_layout=True)
+    # # sample_size = 400
+    # # for pathogen, option2, prune, seed, ax in zip(pathogens, option2s, pruners, seeds, axes):
+    # #     plot_contact(ax, pathogen, option2, prune, seed, n_samples=sample_size)
+    # #     ax.set_title(short_names.get(pathogen, pathogen))
+    # #     ax.set_ylim(0, 1.2)
+    # #     ax.set_xticks(pd.to_datetime(["2016-01-01", "2017-01-01", "2018-01-01", "2019-01-01", "2020-01-01", "2021-01-01", "2022-01-01", "2023-01-01", "2024-01-01", "2025-01-01",]))
+    # #     ax.set_xticklabels([])
+    # #     ax.tick_params(axis='y', labelsize=6)
+    # #     ax.set_xticklabels(["", "2017", "", "2019", "", "2021", "", "2023", "", "2025",], fontsize=6)
+    # #     for label in ax.get_xticklabels():
+    # #         label.set_rotation(45)
+    # #         label.set_horizontalalignment('right')
+    # #         label.set_transform(label.get_transform() + mtransforms.ScaledTranslation(5 / 72.0, 3 / 72.0, fig.dpi_scale_trans))
+    # #     axes[0].set_ylabel("Contact\nmultiplier", fontsize=6)
+    # # plt.savefig(f"Figures/Contact_multipliers_{lockdown}_{option1}.pdf", dpi=300, bbox_inches='tight')
+
+
+
+    # ##### KPSC and age incidence figure now in supplementary
+    # # fig = plt.figure(figsize=(6.5, 2.5), constrained_layout=True)
+    # # gs = fig.add_gridspec(2, 6, height_ratios=[1, 1])
+    # # # KPSC plots in top row (row 0)
+    # # kpsc_pathogens = ["RSV","Metapneumovirus","Parainfluenza3","Adenovirus","InfluenzaA","InfluenzaB",]
+    # # kpsc_axis = np.empty(len(kpsc_pathogens), dtype=object)
+    # # # season age plots in row 1
+    # # season_age_axes = np.empty(len(kpsc_pathogens), dtype=object)
+    # # for i, pathogen in enumerate(kpsc_pathogens):
+    # #     incax = fig.add_subplot(gs[0, i])
+    # #     kpsc_axis[i] = incax
+    # #     # color = colors[i]
+    # #     last_pre_time, rebound_time = kpsc_proportion_positive_incidence_plot(
+    # #         incax, pathogen=pathogen, AGE_GROUP_NAMES=AGE_GROUP_NAMES, title="",
+    # #         color="k", aggregation="MS", factor=100000,
+    # #         annotations="simple", definition="", label="Data", hosp=True, dedup=True)
+    # #     # shade pink for period of suppression
+    # #     incax.axvspan(last_pre_time, rebound_time, color='red', alpha=0.1, linewidth=0)
+    # #     incax.set_yticklabels([])
+    # #     incax.set_xticklabels([])
+    # #     incax.set_xlim(pd.to_datetime("2015-05-01"), pd.to_datetime("2025-10-01"))
+    # #     # Remove all spines except bottom
+    # #     incax.spines['top'].set_visible(False)
+    # #     incax.spines['right'].set_visible(False)
+    # #     incax.spines['left'].set_visible(False)
+    # #     incax.set_ylabel("")
+    # #     incax.set_yticks([])
+    # #     if i==0:
+    # #         incax.set_ylabel("KPSC", rotation=0, ha='right', labelpad=25)
+    # #         incax2 = incax.twinx()
+    # #         incax2.set_ylabel("Estimated\n+ve hospitalizations", rotation=90, va='center', fontsize=6)
+    # #         incax2.set_yticks([])
+    # #         incax2.spines['right'].set_visible(False)
+    # #         incax2.spines['left'].set_visible(True)
+    # #         incax2.spines['top'].set_visible(False)
+    # #         incax2.yaxis.set_label_position('left')
+    # #         incax2.yaxis.tick_left()
+    # #     incax.set_title(short_names.get(pathogen, pathogen))
+    # #     incax.set_xticks(pd.to_datetime(["2016-01-01", "2017-01-01", "2018-01-01", "2019-01-01", "2020-01-01", "2021-01-01", "2022-01-01", "2023-01-01", "2024-01-01", "2025-01-01",]))
+    # #     incax.set_xticklabels(["", "2017", "", "2019", "", "2021", "", "2023", "", "2025",], fontsize=6)
+    # #     for label in incax.get_xticklabels():
+    # #         label.set_rotation(45)
+    # #         label.set_horizontalalignment('right')
+    # #         label.set_transform(label.get_transform() + mtransforms.ScaledTranslation(5 / 72.0, 3 / 72.0, fig.dpi_scale_trans))
+    # #     ageax = fig.add_subplot(gs[1, i])
+    # #     season_age_axes[i] = ageax
+    # #     plot_relative_age_incidence(ageax, pathogen, group_names=["<1y","<5y"], aggregation="YS-OCT")
+    # #     ageax.set_xticklabels(["", "2016/17", "", "2018/19", "", "2020/21", "", "2022/23", "", "2024/25",], fontsize=6)
+    # #     ageax.set_xlim(pd.to_datetime("2015-05-01"), pd.to_datetime("2025-10-01"))
+    # #     for label in ageax.get_xticklabels():
+    # #         label.set_rotation(45)
+    # #         label.set_horizontalalignment('right')
+    # #         label.set_transform(label.get_transform() + mtransforms.ScaledTranslation(5 / 72.0, 3 / 72.0, fig.dpi_scale_trans))
+    # #     ageax.axvspan(last_pre_time, rebound_time, color='red', alpha=0.1, linewidth=0)
+    # #     # add grid
+    # #     ageax.grid(axis='y', linestyle='-', linewidth=0.5, alpha=0.3)
+    # #     ageax.grid(axis='x', linestyle='-', linewidth=0.5, alpha=0.3)
+    # #     ageax.set_ylim(0.0, 0.5)
+    # #     ageax.set_yticks([0,0.1,0.2,0.3,0.4,0.5])
+    # #     ageax.set_yticklabels(["0.0","","","","","0.5"], fontsize=6)
+    # #     if i>0:
+    # #         ageax.set_yticklabels(["","","","","",""], fontsize=6)
+    # # season_age_axes[0].set_ylabel("KPSC", rotation=0, ha='right', labelpad=16)
+    # # sax2 = season_age_axes[0].twinx()
+    # # sax2.set_ylabel("Proportion of\nhospitalizations", rotation=90, va='center', fontsize=6, labelpad=16)
+    # # sax2.set_yticks([])
+    # # sax2.spines['right'].set_visible(False)
+    # # sax2.spines['left'].set_visible(True)
+    # # sax2.spines['top'].set_visible(False)
+    # # sax2.yaxis.set_label_position('left')
+    # # sax2.yaxis.tick_left()
+    # # # put legend in first plot
+    # # legend = season_age_axes[-1].legend(loc='best', fontsize=6)
+    # # legend.get_frame().set_facecolor('white')
+    # # legend.get_frame().set_edgecolor('black')
+    # # legend.get_frame().set_alpha(1)
+    # # legend.get_frame().set_linewidth(0.5)
+    # # legend.get_frame().set_boxstyle('square,pad=0')
+    # # kpsc_axis[0].text(-0.5, 1.1, "A", transform=kpsc_axis[0].transAxes, fontsize=16, fontweight="bold")
+    # # season_age_axes[0].text(-0.5, 1.1, "B", transform=season_age_axes[0].transAxes, fontsize=16, fontweight="bold")
+    # # plt.savefig("Figures/KPSC_and_age_incidence.png", dpi=500)
+
+    # # #### sesonal maximum and minimum immunity vs r0 plot
+    # # fig, ax = plt.subplots(1,2,figsize=(6.5,3), layout="constrained", sharey=False, sharex=True)
+    # # for pathogen, option2, seed, color, prune in zip(pathogens, option2s, seeds, colors, pruners):
+    # #     print(pathogen)
+    # #     plot_r0_vs_population_immunity(ax[0], pathogen, option2, seed, color, r0_base=15.24, prune=prune, n_samples=2000, summary="min")
+    # #     plot_r0_vs_population_immunity(ax[1], pathogen, option2, seed, color, r0_base=15.24, prune=prune, n_samples=2000, summary="max")
+    # # for fit_ax in ax:
+    # #     x = np.linspace(1, 7, 100)
+    # #     y = 1 - 1 / x
+    # #     fit_ax.plot(x, y, color='k', linewidth=0.3, zorder=0)
+    # #     # label with "1 - 1/R0" in the middle of the line
+    # #     fit_ax.text(3.5, 1-1/3.5, r"$1 - \frac{1}{R_0}$", rotation=0, fontsize=11, color='k', ha='right', va='bottom', zorder=1)
+    # #     # build custom legend with colored squares
+    # #     handles = [plt.Line2D([0], [0], marker='s', color='w', markerfacecolor=color, markersize=8) for color in colors]
+    # #     labels = [nice_names.get(pathogen, pathogen) for pathogen in pathogens]
+    # #     fit_ax.legend(handles, labels, frameon=False, fontsize=6, loc='lower right')
+    # #     fit_ax.set_xscale('log')
+    # #     fit_ax.set_xticks([1,2,3,4,5,6,7,])
+    # #     fit_ax.set_xticklabels([1,2,3,4,5,6,7,])
+    # #     fit_ax.set_xlim(1, 7)
+    # #     fit_ax.set_ylim(0, 0.95)
+    # #     fit_ax.set_xlabel("Basic reproduction number (log scale)")
+    # # ax[0].set_ylabel("Seasonal minimum of\neffective population immunity")
+    # # ax[1].set_ylabel("Seasonal maximum of\neffective population immunity")
+    # # plt.savefig("Figures/R0_vs_population_immunity_min_max.png", dpi=500)
+
+    # ### suppression order heatmaps with tropical and nontropical
+    # # fig, ax = plt.subplots(1,3,figsize=(6.5,3), layout="constrained", sharey=True, sharex=True)
+    # # plot_suppression_rank_heatmap(ax[0], flunet_pathogens, tropical="All", pvals=False)
+    # # ax[0].set_title("All")
+    # # plot_suppression_rank_heatmap(ax[1], flunet_pathogens, tropical="Tropical", pvals=False)
+    # # ax[1].set_title("Tropical")
+    # # im = plot_suppression_rank_heatmap(ax[2], flunet_pathogens, tropical="Nontropical", pvals=False)
+    # # ax[2].set_title("Nontropical")
+    # # ax[0].set_ylabel("Re-emerging after")
+    # # ax[1].set_xlabel("Re-emerging before")
+    # # # add colorbar
+    # # cbar = fig.colorbar(im, ax=ax.ravel().tolist(), shrink=0.6)
+    # # cbar.set_label("Frequency")
+    # # plt.savefig("Figures/Suppression_rank_heatmap_tropical.png", dpi=500)
+
+    # # # 1) % of all cases occurring in previously-infected individuals
+    # # # 2) % of all transmission coming from previously-infected individuals
+    # # for i, pathogen, seed, option2, prune in zip(range(6), pathogens, seeds, option2s, pruners):
+    # #     # get maximum relative susceptibility
+    # #     from likelihood import run_simulation
+    # #     _, _x, _ = load_optimization_results("emcee_median_", pathogen, seed, lockdown, option1, option2)
+    # #     params = x_to_params(_x, pathogen, lockdown, option1, option2, NAG=NAG)
+    # #     solution = run_simulation(params, STATE0, int(POINTS[-1]), POINTS, NAG=NAG)
+    # #     values = solution.ys.T
+    # #     shaped_values = values[1:, :].reshape((1+2*N_S, NAG, -1))
+    # #     # only pre-pandemic
+    # #     shaped_values = shaped_values[:, :, (POINTS < date_to_t('2020-03-01'))]
+    # #     infectious = shaped_values[1:2*N_S:2, :, :]
+    # #     susceptible = shaped_values[0:2*N_S:2, :, :]
+    # #     all_infectious = (params[7][:, :, None] * infectious).sum(axis=0)
+    # #     infected_before = infectious.copy()
+    # #     infected_before = infected_before.at[0].set(0)
+    # #     all_infectious_before = (params[7][:, :, None] * infected_before).sum(axis=0)
+    # #     population_size = calculate_population_size(values, NAG=NAG)[POINTS < date_to_t('2020-03-01')]
+    # #     foi_matrix = params[4] * params[3][:, :, None] * all_infectious[None, :, :] / jnp.sum(population_size, axis=1)[None, None, :]
+    # #     infections_matrix = params[6][:, None, None, None] * foi_matrix[None, :, :, :] * susceptible[:, :, None, :]
+    # #     foi_matrix_before = params[4] * params[3][:, :, None] * all_infectious_before[None, :, :] / jnp.sum(population_size, axis=1)[None, None, :]
+    # #     infections_matrix_before = params[6][:, None, None, None] * foi_matrix_before[None, :, :, :] * susceptible[:, :, None, :]
+
+    # #     infected_infected_before = (infectious[1:].sum(axis=(0,1)) / infectious.sum(axis=(0,1))).mean()
+    # #     infections_from_infected_before = (infections_matrix_before.sum(axis=(0,1)) / infections_matrix.sum(axis=(0,1))).mean()
+    # #     print(f"{pathogen}: {infected_infected_before:.4f}, {infections_from_infected_before:.4f}")
+
+
+
+    # # susceptibility by age pre mid and post figure
+    # # medians_and_cis = get_age_susceptibility_over_time(pathogens, seeds, lockdown, option1, option2s, pruners)
+
+    # # pre_median, pre_lower, pre_upper = medians_and_cis[:, :, :, 0]
+    # # mid_median, mid_lower, mid_upper = medians_and_cis[:, :, :, 1]
+    # # post_median, post_lower, post_upper = medians_and_cis[:, :, :, 2]
+
+    # # fig, axes = plt.subplots(2, 3, figsize=(6.5, 2), sharey=True, sharex=True)
+    # # for i, pathogen in enumerate(pathogens):
+    # #     ax = axes[i // 3, i % 3]
+    # #     ax.scatter(np.arange(len(AGE_GROUP_NAMES))-0.1, pre_median[i], color='k', label="2017-07-01", marker='s', s=3)
+    # #     ax.scatter(np.arange(len(AGE_GROUP_NAMES)), mid_median[i], color='hotpink', label="2021-07-01", marker='s', s=3)
+    # #     ax.scatter(np.arange(len(AGE_GROUP_NAMES))+0.1, post_median[i], color='silver', label="2024-07-01", marker='s', s=3)
+    # #     for ag in range(len(AGE_GROUP_NAMES)):
+    # #         ax.plot([ag-0.1, ag-0.1], [pre_lower[i, ag], pre_upper[i, ag]], color='k', linewidth=0.7)
+    # #         ax.plot([ag, ag], [mid_lower[i, ag], mid_upper[i, ag]], color='hotpink', linewidth=0.7)
+    # #         ax.plot([ag+0.1, ag+0.1], [post_lower[i, ag], post_upper[i, ag]], color='silver', linewidth=0.7)
+    # #     ax.set_title(short_names.get(pathogen, pathogen))
+    # #     ax.set_xticks(np.arange(len(AGE_GROUP_NAMES)))
+    # #     ax.set_xticklabels(AGE_GROUP_NAMES, rotation=45, ha='right', fontsize=6)
+    # #     ax.grid(axis='y', linestyle='-', linewidth=0.5, alpha=0.3)
+    # #     ax.grid(axis='x', linestyle='-', linewidth=0.5, alpha=0.3)
+    # #     ax.tick_params(axis='y', labelsize=6)
+    # # legend = axes[0,-1].legend(fontsize=6,)
+    # # legend.get_frame().set_facecolor('white')
+    # # legend.get_frame().set_edgecolor('black')
+    # # legend.get_frame().set_alpha(1)
+    # # legend.get_frame().set_linewidth(0.5)
+    # # legend.get_frame().set_boxstyle('square,pad=0')
+    # # # increase whitespace between rows
+    # # plt.subplots_adjust(hspace=0.4)
+    # # plt.savefig("Figures/age_susceptibility_by_times2test.png", dpi=300, bbox_inches='tight')
+    
+
+    # ## age differences over time
+    # # age_inc = np.zeros((len(pathogens), 10, 3))
+
+    # # for pathogen in pathogens:
+    # #     _, ax = plt.subplots(figsize=(4, 3))
+    # #     cum_incidence = plot_relative_age_incidence(ax, pathogen, group_names=["<1y","<5y"], aggregation="YS-OCT")
+    # #     inc_under1 = cum_incidence["3-11m"]
+    # #     inc_under5 = cum_incidence["1-4y"]
+    # #     total_inc = cum_incidence[">=65y"]
+    # #     age_inc[pathogens.index(pathogen), :, 0] = np.floor(inc_under1)
+    # #     age_inc[pathogens.index(pathogen), :, 1] = np.floor(inc_under5)
+    # #     age_inc[pathogens.index(pathogen), :, 2] = np.floor(total_inc)
+
+    # # print(age_inc[0,:,1:])
+
+    # # import statsmodels.api as sm
+
+    # # for i, pathogen in enumerate(pathogens):
+    # #     # 2. Transform to [successes, failures] for statsmodels
+    # #     successes = age_inc[i,:, 0]
+    # #     totals = age_inc[i,:, -1]
+    # #     proportions = successes / totals
+
+    # #     baseline_prop = proportions[0:5]
+    # #     baseline_totals = totals[0:5]
+
+    # #     results = []
+
+    # #     # 3. Loop through the test years
+    # #     for j in range(6, 10):
+    # #         test_prop = proportions[j:j+1]
+    # #         test_totals = totals[j:j+1]
+            
+    # #         # Combine baseline with the 1 test year
+    # #         endog = np.concatenate((baseline_prop, test_prop))
+    # #         weights = np.concatenate((baseline_totals, test_totals))
+            
+    # #         # Create the predictor variable
+    # #         exog = np.array([0, 0, 0, 0, 0, 1])
+    # #         exog = sm.add_constant(exog) 
+            
+    # #         # 4. Fit the model using var_weights
+    # #         model = sm.GLM(endog, exog, family=sm.families.Binomial(), var_weights=weights)
+    # #         fit = model.fit(scale='X2')
+
+    # #         # 5. Extract Predictions and 95% Confidence Intervals
+    # #         # exog=[1, 0] represents the baseline, exog=[1, 1] represents the test year
+    # #         pred_base = fit.get_prediction([1, 0]).summary_frame(alpha=0.05)
+    # #         pred_test = fit.get_prediction([1, 1]).summary_frame(alpha=0.05)
+            
+    # #         base_mean = pred_base['mean'].values[0]
+    # #         base_ci_low = pred_base['mean_ci_lower'].values[0]
+    # #         base_ci_upp = pred_base['mean_ci_upper'].values[0]
+            
+    # #         test_mean = pred_test['mean'].values[0]
+    # #         test_ci_low = pred_test['mean_ci_lower'].values[0]
+    # #         test_ci_upp = pred_test['mean_ci_upper'].values[0]
+            
+    # #         p_val = fit.pvalues[1] 
+    # #         dispersion = fit.scale
+            
+    # #         results.append({
+    # #             'Test Year': j,
+    # #             'Baseline': f"{base_mean:.1%}",
+    # #             'Base 95% CI': f"[{base_ci_low:.1%} - {base_ci_upp:.1%}]",
+    # #             'Test Prop': f"{test_mean:.1%}",
+    # #             'Test 95% CI': f"[{test_ci_low:.1%} - {test_ci_upp:.1%}]",
+    # #             'Dispersion': round(dispersion, 2),
+    # #             'P-Value': round(p_val, 4),
+    # #             'Sig.': "Yes" if p_val < 0.05 else "No"
+    # #         })
+
+    # #     # 5. Display the results
+    # #     results_df = pd.DataFrame(results)
+    # #     print(f"\nResults for {pathogen}:")
+    # #     print(results_df.to_string(index=False))
+
+    # # Regression
+    # # r0srels = np.zeros((6, 3))
+    # # seasonwane = np.zeros((6,3))
+    # # ageobssect = np.zeros((6,3))
+    # # badageobssect = np.zeros((6,3))
+    # # all_x = np.zeros((6, 21))
+    # # suppression = np.zeros(6)
+    # # excess_sus = np.zeros(6)
+
+    # # transmission_under5 = np.zeros(6)
+    # # transmission_under18 = np.zeros(6)
+
+    # # from sim_grid import extract_target_value_from_data
+
+    # # for i, pathogen, seed, option2, prune in zip(range(6), pathogens, seeds, option2s, pruners):
+    #     # x = consistent_x_from_DE(pathogen, lockdown, option1, option2, seed, NAG=NAG, prefix="emcee_median_")
+    #     # r0 = np.log(r0_base * x[2] / x[0])
+    #     # # find srel1 and srel2
+    #     # srel1 = x[7]
+    #     # srel2 = x[8]
+    #     # r0srels[i,:] = [r0, srel1, srel2]
+    #     # # find seasonality, offset, and waning
+    #     # seasonwane[i,:] = [x[3], x[4], x[6]]
+    #     # ageobssect[i,:] = [x[14], x[15], x[-1]]
+    #     # badageobssect[i,:] = [x[17], x[18], x[19]]
+    #     # all_x[i,:] = x
+    #     # all_x[i,2] = np.log(all_x[i,2])
+    #     # # get suppression time
+    #     # suppression[i] = extract_target_value_from_data(pathogen, "suppression_length")
+    #     # # get maximum relative susceptibility
+    #     # from likelihood import run_simulation
+    #     # _, _x, _ = load_optimization_results("emcee_median_", pathogen, seed, lockdown, option1, option2)
+    #     # params = x_to_params(_x, pathogen, lockdown, option1, option2, NAG=NAG)
+    #     # solution = run_simulation(params, STATE0, int(POINTS[-1]), POINTS, NAG=NAG)
+    #     # population_size = calculate_population_size(solution.ys.T, NAG=NAG)
+    #     # sus = susceptibility(solution, params).sum(axis=1)/population_size.sum(axis=1)
+    #     # rel_sus = sus / sus.mean()
+    #     # excess_sus[i] = rel_sus.max()
+
+    # #     print(option1, option2)
+    # #     inf_matrix, _ = get_infection_matrix(pathogen, seed, lockdown, option1, option2, NAG, CENSUS_AGE_POP, prune=prune, samples=None, hospitalizations=False, prefix="emcee_median_")
+    # #     transmission_under5[i] = inf_matrix[:,:3].sum() / inf_matrix.sum()
+    # #     transmission_under18[i] = inf_matrix[:,:4].sum() / inf_matrix.sum()
+    # # print(transmission_under5)
+    # # print("Fold-difference under 5:", transmission_under5.max() / transmission_under5.min())
+    # # print(transmission_under18)
+    # # print("Fold-difference under 18:", transmission_under18.max() / transmission_under18.min())
+    
+    # # # linear regression of suppression vs r0 and srels
+    # # from sklearn.linear_model import LinearRegression
+    # # X = r0srels
+    # # y = suppression
+    # # # scale X and y to have mean 0 and std 1
+    # # X = (X - X.mean(axis=0)) / X.std(axis=0)
+    # # y = (y - y.mean()) / y.std()
+    # # reg = LinearRegression().fit(X, y)
+    # # print(f"Regression coefficients: {reg.coef_}, intercept: {reg.intercept_}")
+    # # print(f"R^2: {reg.score(X, y)}")
+
+    # # # scale X and excess_sus to have mean 0 and std 1
+    # # y = (excess_sus - excess_sus.mean()) / excess_sus.std()
+    # # susreg = LinearRegression().fit(X, y)
+    # # print(f"Regression coefficients (excess susceptibility): {susreg.coef_}, intercept: {susreg.intercept_}")
+    # # print(f"R^2: {susreg.score(X, y)}")
+
+    # # X = (seasonwane - seasonwane.mean(axis=0)) / seasonwane.std(axis=0)
+    # # y = (suppression - suppression.mean()) / suppression.std()
+    # # reg2 = LinearRegression().fit(X, y)
+    # # print(f"Regression coefficients (seasonality, offset, waning): {reg2.coef_}, intercept: {reg2.intercept_}")
+    # # print(f"R^2: {reg2.score(X, y)}")
+
+    # # y = (excess_sus - excess_sus.mean()) / excess_sus.std()
+    # # susreg2 = LinearRegression().fit(X, y)
+    # # print(f"Regression coefficients (excess susceptibility): {susreg2.coef_}, intercept: {susreg2.intercept_}")
+    # # print(f"R^2: {susreg2.score(X, y)}")
+
+    # # X = (ageobssect - ageobssect.mean(axis=0)) / ageobssect.std(axis=0)
+    # # y = (suppression - suppression.mean()) / suppression.std()
+    # # reg3 = LinearRegression().fit(X, y)
+    # # print(f"Regression coefficients (age_obs1, age_obs2, age_obs7): {reg3.coef_}, intercept: {reg3.intercept_}")
+    # # print(f"R^2: {reg3.score(X, y)}")
+    # # y = (excess_sus - excess_sus.mean()) / excess_sus.std()
+    # # susreg3 = LinearRegression().fit(X, y)
+    # # print(f"Regression coefficients (excess susceptibility): {susreg3.coef_}, intercept: {susreg3.intercept_}")
+    # # print(f"R^2: {susreg3.score(X, y)}")
+
+    # # X = (badageobssect - badageobssect.mean(axis=0)) / badageobssect.std(axis=0)
+    # # y = (suppression - suppression.mean()) / suppression.std()
+    # # reg4 = LinearRegression().fit(X, y)
+    # # print(f"Regression coefficients (bad_age_obs1, bad_age_obs2, bad_age_obs3): {reg4.coef_}, intercept: {reg4.intercept_}")
+    # # print(f"R^2: {reg4.score(X, y)}")
+    # # y = (excess_sus - excess_sus.mean()) / excess_sus.std()
+    # # susreg4 = LinearRegression().fit(X, y)
+    # # print(f"Regression coefficients (excess susceptibility): {susreg4.coef_}, intercept: {susreg4.intercept_}")
+    # # print(f"R^2: {susreg4.score(X, y)}")
+
+    # # # ElasticNet version
+    # # from sklearn.linear_model import ElasticNet
+    # # from sklearn.preprocessing import StandardScaler
+
+    # # scaler = StandardScaler()
+    # # all_x_scaled = scaler.fit_transform(all_x)
+
+    # # for alpha in 10**(np.linspace(-1, 3, 100)):
+    # #     en = ElasticNet(alpha=alpha, l1_ratio=1).fit(all_x_scaled, suppression)
+    # #     if np.sum(np.abs(en.coef_)>0)==4:
+    # #         print(f"ElasticNet coefficients (all parameters) for alpha={alpha}: {en.coef_}, intercept: {en.intercept_}")
+    # #         print(f"R^2: {en.score(all_x_scaled, suppression)}")
+    # #         break
+    # #     else:
+    # #         print(alpha, np.sum(np.abs(en.coef_)>0))
+
+    # # for alpha in 10**(np.linspace(-5, 0, 100)):
+    # #     susen = ElasticNet(alpha=alpha, l1_ratio=1).fit(all_x_scaled, excess_sus)
+    # #     if np.sum(np.abs(susen.coef_)>0)==4:
+    # #         print(f"ElasticNet coefficients (excess susceptibility) for alpha={alpha}: {susen.coef_}, intercept: {susen.intercept_}")
+    # #         print(f"R^2: {susen.score(all_x_scaled, excess_sus)}")
+    # #         break
+    # #     else:
+    # #         print(alpha, np.sum(np.abs(susen.coef_)>0))
+    # # # en3 = ElasticNet(alpha=0.2, l1_ratio=0.5).fit(all_x, suppression)
+    # # # print(f"ElasticNet coefficients (all parameters): {en3.coef_}, intercept: {en3.intercept_}")
+    # # # print(f"R^2: {en3.score(all_x, suppression)}")
+    # # # susen3 = ElasticNet(alpha=0.01, l1_ratio=0.5).fit(all_x, excess_sus)
+    # # # print(f"ElasticNet coefficients (excess susceptibility): {susen3.coef_}, intercept: {susen3.intercept_}")
+    # # # print(f"R^2: {susen3.score(all_x, excess_sus)}")
+
+    # ### plotting population susceptibility
+    # # fig, fit_ax = plt.subplots(1, 1, figsize=(3.5, 3.5), layout="constrained", sharex=False, sharey=False)
+    # # r0_values_by_pathogen = {}
+    # # immunity_values_by_pathogen = {}
+    # # for pathogen, option2, seed, color in zip(pathogens, option2s, seeds, colors):
+    # #     start_time = time.time()
+    # #     print(f"plotting parameter scatter for {pathogen}...")
+    # #     r0_values, immunity_values = plot_r0_vs_population_immunity(fit_ax, pathogen, option2, seed, color,n_samples=10000)
+    # #     r0_values_by_pathogen[pathogen] = r0_values
+    # #     immunity_values_by_pathogen[pathogen] = immunity_values
+    # #     end_time = time.time()
+    # #     print(f"Finished plotting parameter scatter for {pathogen} in {end_time - start_time:.2f} seconds.")
+    # # x = np.linspace(1, 10, 100)
+    # # y = 1 - 1 / x
+    # # fit_ax.plot(x, y, color='k', linewidth=0.5, zorder=0)
+    # # # label with "1 - 1/R0" in the middle of the line
+    # # fit_ax.text(3.5, 1-1/3.5, r"$1 - \frac{1}{R_0}$", rotation=0, fontsize=11, color='k', ha='right', va='bottom', zorder=1)
+    # # # build custom legend with colored squares
+    # # handles = [plt.Line2D([0], [0], marker='s', color='w', markerfacecolor=color, markersize=8) for color in colors]
+    # # labels = [nice_names.get(pathogen, pathogen) for pathogen in pathogens]
+    # # fit_ax.legend(handles, labels, frameon=False, fontsize=6, loc='lower right')
+    # # fit_ax.set_xscale('log')
+    # # fit_ax.set_xticks([1,2,3,4,5,6,7,8,9,10])
+    # # fit_ax.set_xticklabels([1,2,3,4,5,6,7,8,9,10])
+    # # fit_ax.set_xlim(1, 10)
+    # # fit_ax.set_ylim(0, 0.95)
+    # # fit_ax.set_xlabel("Basic reproduction number (log scale)")
+    # # fit_ax.set_ylabel("Seasonal average population immunity to infection")
+    # # plt.savefig(f"Figures/r0_vs_mean_population_immunity_{lockdown}.png", dpi=300)
+    
+    # # ### pre-2020 table
+    # # lockdown = "Default"
+    # # pathogens = ["RSV","Metapneumovirus","Parainfluenza3","Adenovirus","InfluenzaA","InfluenzaB",]
+    # # option2s = ["2020-01-01maxagep028","2020-01-01fixage0maxagep006","2020-01-01maxagep004","2020-01-01maxagep003","2020-01-01maxagep035","2020-01-01maxagep035",]
+    # # seeds = [260615, 260624, 260615, 260615, 260615, 260615,]
+    # # pruners = [100, 100, 400, 400, 200, 100]
+
+    # # print_parameter_table(pathogens, option2s, seeds, pruners)
+
+    # # fig, axes = plt.subplots(3, 2, figsize=(6.5, 6.5), layout="constrained", sharex=False, sharey=False)
+    # # plot_phase_diagrams_from_chains(axes.flatten(), pathogens, option2s, seeds, lockdown, option1, n_samples=1, prune=0, no_lockdown=True)
+    # # plot_phase_diagrams_from_chains(axes.flatten(), pathogens, option2s, seeds, lockdown, option1, n_samples=1, prune=0, no_lockdown=False)
+    # # plt.savefig(f"Figures/phase_diagrams_w_no_lockdown.png", dpi=300)
+
+    # # fig, axes = plt.subplots(3, 2, figsize=(6.5, 6.5), layout="constrained", sharex=False, sharey=False)
+    # # plot_phase_diagram_distance(axes.flatten(), pathogens, option2s, seeds, lockdown, option1, n_samples=400, prune=100)
+    # # plt.savefig(f"Figures/phase_diagram_proportion_distance_w_exp_fit_logi_normed.png", dpi=300)
+
+    # # fig, axes = plt.subplots(7, 6, figsize=(6.5, 6.5), sharex=False, sharey=False)
+    # # arrange_phase_plots(fig, axes, pathogens, option2s, seeds, lockdown, option1)
+    # # plt.tight_layout()
+    # # plt.savefig(f"Figures/phase_diagrams_{lockdown}_age.pdf", dpi=300)
+
+
+    # # #### perturbation analysis
+    # # from likelihood import run_simulation
+    # # perturbations = np.linspace(0,1,30)*0.5
+    # # PERIOD = pd.date_range(start=pd.to_datetime('2015-07-04'), end=pd.to_datetime('2025-05-01'), freq='MS')
+    # # POINTS = np.array(date_to_t(PERIOD))
+    # # anchor_t = date_to_t(pd.to_datetime("2020-01-01")) - start_idx
+    # # anchor_idx = int(np.searchsorted(POINTS, anchor_t, side='right'))-1
+    # # print(anchor_idx)
+    # # from sim_grid import suppression_duration_single_series
+
+    # # samples_per_step = 5000
+    
+    # # durations = np.zeros((len(pathogens), len(perturbations), samples_per_step))
+
+    # # for pi, perturbation in enumerate(perturbations):
+    # #     print(pi)
+    # #     random_perturbation = np.random.normal(1, perturbation, size=samples_per_step)
+    # #     for pathogen, seed, option2, prune in zip(pathogens, seeds, option2s, pruners):
+    # #         _, _, _, p_time_to_obs, _ = pathogen_parameters(pathogen, import_multiplier=1e-9, incidence_data=False, hosp=True, NAG=NAG, dedup=True)
+    # #         chain = load_mcmc_chain(pathogen, seed, lockdown, option1, option2, just_chain=True, prune=prune, prefix="")
+    # #         x_samples = jnp.asarray(chain[np.random.choice(chain.shape[0], size=samples_per_step, replace=False), :])
+    # #         r1_idx = 6 + ("RSV" not in pathogen) + ("Influenza" not in pathogen)
+    # #         r1 = x_samples[:, r1_idx]
+    # #         x_samples = x_samples.at[:, r1_idx].set(r1 * random_perturbation)
+    # #         def suppression_duration_for_pathogen(x):
+    # #             params = x_to_params(x, pathogen, lockdown, option1, option2, NAG=NAG)
+    # #             solution = run_simulation(params, STATE0, int(POINTS[-1]), POINTS, NAG=NAG)
+    # #             values = solution.ys.T
+    # #             trajectory = jnp.diff(values[-NAG:,:], axis=1).T
+    # #             obs_summed_age = trajectory.sum(axis=1)
+    # #             duration = suppression_duration_single_series(obs_summed_age, anchor_idx)
+    # #             return jnp.where(jnp.isnan(duration), 0, duration)
+    # #         durations[pathogens.index(pathogen), pi, :] = jax.jit(jax.vmap(suppression_duration_for_pathogen))(x_samples)
+    # # # for each sample and perturbation, find the order of the durations
+    # # durations_ordinal = np.argsort(durations, axis=0)
+    # # canonical_order = np.array([3,2,0,1,4,5])
+    # # # measure distance from canonical order for each perturbation
+    # # distances = np.mean(durations_ordinal != canonical_order[:, None, None], axis=(0,2))
+    # # # plot distance against perturbation
+    # # fig, ax = plt.subplots(figsize=(3.5, 3.5), layout="constrained")
+    # # ax.plot(perturbations, distances, color='k')
+    # # ax.set_xlabel("Perturbation to r1")
+    # # ax.set_ylabel("Difference from canonical order")
+    # # plt.savefig(f"Figures/suppression_duration_order_sensitivity_r1_correlated.png", dpi=300)
+    # # distances_f1 = np.genfromtxt("Data/Processed/saved_f1_random_perturbation_distances.csv")
+    # # distances_seas = np.genfromtxt("Data/Processed/saved_season_random_perturbation_distances.csv")
+    # # fig, ax = plt.subplots(1,2,figsize=(6.5, 3), layout="constrained", sharey=True)
+    # # x = 1 + np.linspace(0,1,30)*0.5
+    # # ax[1].plot(x, distances_f1, color='k')
+    # # ax[1].set_xlabel("Perturbation to NPI sensitivity ($f$)")
+    # # ax[1].set_ylabel("Difference from observed order")
+    # # x = 1 + np.linspace(0,1,100)*0.5
+    # # ax[0].plot(x, distances_seas, color='k')
+    # # ax[0].set_xlabel("Perturbation to seasonal forcing amplitude ($A$)")
+    # # ax[0].set_ylabel("Difference from observed order")
+    # # plt.savefig(f"Figures/suppression_duration_order_sensitivity_r1_seas.png", dpi=300)
+
+
+    # # #### correlation matrix difference figure
+    # # fig, axes = plt.subplots(3, 2, figsize=(5, 6.5), layout="constrained", sharex=False, sharey=False)
+    # # alt_pruners = [100, 100, 400, 400, 200, 100]
+    # # for index, pathogen, option2, seed, prune, ax in zip(range(6), pathogens, option2s, seeds, pruners, axes.flatten()):
+    # #     print(f"Difference measures for {pathogen}...")
+    # #     chain2 = load_mcmc_chain(pathogen, seed, lockdown, option1, option2, just_chain=True, prune=prune, prefix="")
+    # #     chain1 = load_mcmc_chain(pathogen, [260615, 260624][pathogen=="Metapneumovirus"], ["Default", "ExponentialODipp25"][pathogen=="Metapneumovirus"], option1, "2020-01-01"+option2, just_chain=True, prune=alt_pruners[index], prefix="")
+    # #     param_names1, _ = parameters_names_bounds(pathogen, "Default", "dedupsac", "2020-01-01"+option2, NAG=NAG)
+    # #     param_names2, _ = parameters_names_bounds(pathogen, lockdown, "dedupsac", option2, NAG=NAG)
+    # #     select_param_names = [param_name for param_name in param_names1 if param_name in param_names2]
+    # #     compare_mcmc_chains(chain1, chain2, param_names1, param_names2, select_param_names)
+    # #     frob_norm_diff = plot_correlation_matrix_difference(ax, chain1, chain2, param_names1, param_names2, select_param_names)
+    # #     ax.set_title(short_names.get(pathogen, pathogen)+str(f" ({frob_norm_diff:.3f})"), fontsize=8)
+    # # plt.savefig(f"Figures/correlation_matrix_difference_DESnooker.png", dpi=300)
+
+
+    # # # ==========================================
+    # # # Figure 2: Fits and Susceptibility Figure
+    # # # ==========================================
+    # # sample_size = 400
+    # # fig = plt.figure(figsize=(6.5,7), layout="constrained")
+    # # subfigs = fig.subfigures(4, 1, height_ratios=[2.3, 5, 1.15, 0.1])
+
+    # # axes_A = subfigs[0].subplots(2, 3, sharex=True)
+    # # plot_fits_and_sus(axes_A, sample_size)
+    # # subfigs[0].supylabel("Monthly incidence\n(per 100,000)", fontsize=8, x=0.03, va='center', ha='center')
+
+    # # axes_B = subfigs[1].subplots(7, 6, sharex=False, sharey=False)
+    # # plot_fits(axes_B, n_samples=sample_size, load_data=False, save_data=True, colors=colors)
+    # # for ax in axes_B[6, :]:
+    # #     ax.set_xticklabels([])
+
+    # # axes_C = subfigs[2].subplots(1, 6, sharex=False, sharey=False)
+    # # for pathogen, option2, prune, seed, ax in zip(pathogens, option2s, pruners, seeds, axes_C):
+    # #     plot_susceptibility(ax, pathogen, option2, prune, seed, n_samples=sample_size)
+    # #     ax.set_xticks(pd.to_datetime([
+    # #         "2016-01-01", "2017-01-01", "2018-01-01", "2019-01-01", "2020-01-01", 
+    # #         "2021-01-01", "2022-01-01", "2023-01-01", "2024-01-01", "2025-01-01"
+    # #     ]))
+    # #     ax.set_xticklabels(["", "2017", "", "2019", "", "2021", "", "2023", "", "2025"], fontsize=6)
+    # #     ax.tick_params(axis='y', labelsize=6)
+    # #     ax.set_ylim(0.5, 1.5)
+    # #     ax.set_yticks([0.5, 1.0, 1.5])
+    # #     for label in ax.get_xticklabels():
+    # #         label.set_rotation(45)
+    # #         label.set_horizontalalignment('right')
+    # #         label.set_transform(label.get_transform() + mtransforms.ScaledTranslation(5 / 72.0, 3 / 72.0, fig.dpi_scale_trans))
+    # # axes_C[0].set_ylabel("Relative\nsusceptibility", fontsize=6)
+    # # legend_handles = [
+    # #     Patch(facecolor=color, label=name) 
+    # #     for name, color in zip(nice_age_group_names, hsv_colors)
+    # # ]
+    # # subfigs[3].legend(
+    # #     handles=legend_handles,
+    # #     loc="center",
+    # #     ncol=len(nice_age_group_names),
+    # #     fontsize=6,
+    # #     frameon=False,
+    # #     handletextpad=0.4,
+    # #     columnspacing=1.2
+    # # )
+    # # # label panels A, B, C
+    # # axes_A[0, 0].text(-0.35, 1.15, "A", transform=axes_A[0, 0].transAxes, fontsize=16, fontweight="bold")
+    # # axes_B[0, 0].text(-0.7, 1.15, "B", transform=axes_B[0, 0].transAxes, fontsize=16, fontweight="bold")
+    # # axes_C[0].text(-0.7, 1.15, "C", transform=axes_C[0].transAxes, fontsize=16, fontweight="bold")
+
+    # # plt.savefig("Figures/fits_figure_combined.pdf", dpi=500, bbox_inches='tight')
+
+    # # # # plot_mcmc_corner("InfluenzaB", "Default", "dedupsac", "2020-01-01maxagep035", "260615", prune=0)
+
+    # # # # fig, ax = plt.subplots(figsize=(3,3))
+    # # # # im = plot_suppression_rank_heatmap(ax, flunet_pathogens)
+    # # # # # ax.set_title("How often does y re-emerge before x?")
+    # # # # ax.set_ylabel("How often does...")
+    # # # # ax.set_xlabel("re-emerge after ...?")
+    # # # # plt.tight_layout()
+    # # # # plt.savefig(f"Figures/suppression_rank_heatmap.png", dpi=300)
+
+    # # # # ## plot MCMC corners and traces for all pathogens
+    for pathogen, option2, seed, pruner in zip(pathogens, option2s, seeds, pruners):
+        plot_mcmc_corner(pathogen, lockdown, option1, option2, seed, prune=pruner)
+        fig, axes = plt.subplots(4, 4, figsize=(13.3,7.5), sharex=True)
+        # Calculate this once to avoid repeating the function call
+        n_params = len(parameters_names_bounds(pathogen, lockdown, option1, option2, NAG=NAG)[0])
+        plot_mcmc_traces(axes.flatten(), pathogen, lockdown, option1, option2, seed, prune=pruner)
+        fig.suptitle(f"MCMC traces for {nice_names.get(pathogen, pathogen)}", fontsize=16)
+        for i, ax in enumerate(axes.flatten()):
+            if i >= n_params:
+                ax.axis('off')
+        for col in range(axes.shape[1]):
+            for row in reversed(range(axes.shape[0])):
+                flat_idx = row * axes.shape[1] + col
+                if flat_idx < n_params:
+                    axes[row, col].tick_params(labelbottom=True)
+                    axes[row, col].set_xlabel("Iteration number")
+                    break
+        plt.tight_layout()
+        plt.savefig(f"Figures/mcmc_traces_{pathogen}_{lockdown}_{option1}_{option2}_{seed}_slide2.png", dpi=300)
+        plt.close()
+
+    # # ## Generate supplemental figures of all FluNet timeseries
+    # # directory_path = "Data/Processed/FluNetTimeseries/"
+    # # countries = []
+    # # for filename in os.listdir(directory_path):
+    # #     if filename.endswith(".csv"):
+    # #         country = filename.split("__")[0]
+    # #         if country not in countries:
+    # #             countries.append(country)
+    # # countries.sort()
+    # # # iterate over chunks of ten countries and plot their FluNet data
+    # # # for i in range(0, len(countries), 15):
+    # # #     fig, axes = plt.subplots(min(15, len(countries) - i), 6, figsize=(6.5,9))
+    # # #     countries_chunk = countries[i:i+15]
+    # # #     plot_FluNet_chunk(axes, countries_chunk)
+    # # #     plt.tight_layout()
+    # # #     plt.savefig(f"Figures//FluNetTimeseries_{countries[i]}_to_{countries[min(i+14, len(countries)-1)]}.png", dpi=300)
+
+    # # # ## Generate Figure 2: age-structured fits figure
+    # # # fig, axes = plt.subplots(7, 6, figsize=(6.5,6.5), layout="constrained")
+    # # # plot_fits(axes, n_samples=400, load_data=True)
+    # # # fig.text(0.001, 0.5, 'Estimated incidence of hospitalization per 100k members', va='center', rotation='vertical')
+    # # # plt.savefig(f"Figures/age_structured_fits.png", dpi=300)
+
+    # # # # ## Generate Figure 3: age infection figure
+    # # fig = plt.figure(figsize=(5, 7), layout="constrained")
+    # # plot_age_figure(fig, pathogens, colors, option1, option2s, pruners, seeds, lockdown, NAG, CENSUS_AGE_POP, AGE_GROUP_NAMES, age_adjusted=False, logD=True, samples=400, load_data=True, prefix="")
+    # # plt.savefig(f"Figures/Figure3.png", dpi=300)
+
+    # # # Generate Figure 4: immunity cascade figure
+    # # fig, axes = plt.subplots(6,7, figsize=(4, 5), layout="constrained", sharex=False, sharey=False)
+    # # plot_immunity_cascade(axes, n_samples=400, save_data=True, kpsc_incidence=True)
+    # # for ax in axes[-1,:]:
+    # #     ax.set_xticklabels(["No imm.", "+ I. exp.", "+ D. exp.", "+ D. age"][::-1], fontsize=6, rotation=90, ha='center')
+    # # plt.savefig(f"Figures/immunity_cascade_{lockdown}_log_twopart.png", dpi=300)
+
+
+    # # # Generate Figure 5: age group heatmaps and line of best fit
+    # # from sim_grid import generate_2d_heatmap_plot
+    # # good_simulations = [[pathogen, seed, lockdown, option1, option2, prune] for pathogen, seed, option2, prune in zip(pathogens, seeds, option2s, pruners)]
+    # # run_save_path = "Outputs/sim_grid_lh_n80000_chunk10000_seed260728_lockdownExponentialODipp25_2d"
+    # # fig = plt.figure(figsize=(5.25, 4.5))
+    # # plot_heatmaps_and_best_fit(fig, pathogens, option2s, pruners, seeds, colors, run_save_path, good_simulations, r0_base, fit_line=False)
+    # # plt.savefig(f"Figures/heatblobs.pdf", dpi=1000)
+    # # plt.close()
