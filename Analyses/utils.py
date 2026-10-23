@@ -630,6 +630,22 @@ def x_to_params(x, pathogen, lockdown, option1, option2, fixed_params = None, im
             VAX_RATE = jnp.zeros((len(FULL_POINTS),true_NAG))
         else:
             VAX_RATE = jnp.zeros((len(FULL_POINTS),NAG))
+    if "ximm" in option1:
+        # get next three letters after "ximm"
+        ximm_virus = option1.split("ximm")[1][:3]
+        # load smoothed incidence
+        smoothed_incidence = pd.read_csv(f"Data/Processed/gaussian_28_incidence_{ximm_virus}.csv", index_col=0, parse_dates=True)
+        ximm = x[n]
+        ximm_eff_vax = smoothed_incidence * ximm
+        # pad ximm_eff_vax with pre-zeros to match FULL_POINTS length
+        if ximm_eff_vax.shape[0] < len(FULL_POINTS):
+            pad_length = len(FULL_POINTS) - ximm_eff_vax.shape[0]
+            first_year = ximm_eff_vax.loc[ximm_eff_vax.index.year == ximm_eff_vax.index[0].year]
+            repeats = (pad_length + len(first_year) - 1) // len(first_year)
+            padding = pd.concat([first_year] * repeats, ignore_index=True).iloc[:pad_length]
+            ximm_eff_vax = pd.concat([padding, ximm_eff_vax], axis=0)
+        VAX_RATE = VAX_RATE + ximm_eff_vax.values
+        n += 1
 
     # if relative contact is 1-dimensional, copy it across all age groups
     if RELATIVE_CONTACT.ndim == 1:

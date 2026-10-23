@@ -15,7 +15,6 @@ import emcee
 from plotting import lockdown_incidence_plot, lockdown_incidence_format, kpsc_positive_test_plot
 # from math import comb
 from utils import *
-from Parameters.census_population import AGE_GROUP_NAMES, CENSUS_AGE_POP
 from Parameters.times_and_contacts import PERIOD
 # import pickle
 # from scipy.optimize import curve_fit
@@ -39,6 +38,73 @@ plt.rcParams.update({'font.size':8})
 plt.rcParams['font.family'] = 'serif'
 plt.rcParams['font.serif'] = ['Palatino']
 
+from Parameters.census_population import AGE_GROUP_NAMES_sac as AGE_GROUP_NAMES, CENSUS_AGE_POP_sac as CENSUS_AGE_POP
+N_S, NAG = 3, 7
+PERIOD = pd.date_range(start=pd.to_datetime('2015-07-04'), end=pd.to_datetime('2025-05-01'), freq='D')
+POINTS = np.array(date_to_t(PERIOD))
+start_idx = int(date_to_t(PERIOD[0]) + 90 - date_to_t('2015-10-01'))
+end_idx = int(date_to_t(PERIOD[-1]) - date_to_t('2015-10-01'))
+## Initial conditions
+STATE0 = jnp.zeros((2*N_S+1,NAG))
+STATE0 = STATE0.at[0,:].set(CENSUS_AGE_POP-1)
+STATE0 = STATE0.at[1,:].set(1)
+# # flatten initial state and add maternal immunity compartment
+STATE0 = STATE0.flatten()
+STATE0 = jnp.concatenate((jnp.array([0]), STATE0))
+
+ximm_param = 1
+pathogen = "Metapneumovirus"
+chain = load_mcmc_chain(pathogen, 260622, "ExponentialODipp25", "dedupsac", "fixage0maxagep006", just_chain=True, prune=3000)
+calibrated_x = np.median(chain, axis=0)
+fig, ax = plt.subplots(figsize=(6.5, 4))
+# get four colors from viridis
+colors = colormaps.viridis(np.linspace(0, 1, 4))
+for i, ximm_param in enumerate([0, 100, 200, 300]):
+    print(ximm_param)
+    ximm_x = np.append(calibrated_x, int(ximm_param))
+    params = x_to_params(ximm_x, pathogen, "ExponentialODipp25", "dedupsacximmrsv", "fixage0maxagep006")
+    _, _, _, p_time_to_obs, _ = pathogen_parameters(pathogen, import_multiplier=1e-9, incidence_data=False, hosp=True, NAG=NAG, dedup=True)
+    from likelihood import run_simulation
+    solution = run_simulation(params, STATE0, int(POINTS[-1]), POINTS, NAG=NAG)
+    lockdown_incidence_plot(ax, STATE0, params, POINTS, date_to_t('2020-03-01'),
+                            solution=solution,
+                            by_age=False,
+                            p_time_to_obs=p_time_to_obs, NAG=NAG,
+                            label=str(ximm_param),
+                            color=colors[i])
+ax.legend()
+plt.savefig("Figures/test_ximm2.png", dpi=500)
+plt.close(fig)
+
+# from data_processing import calculate_proportion_positive_incidence
+# from Parameters.census_population import AGE_GROUP_NAMES_sac as AGE_GROUP_NAMES, CENSUS_AGE_POP_sac as CENSUS_AGE_POP
+# for virus, short_name in zip(["Metapneumovirus", "RSV", "InfluenzaA", "InfluenzaB", "Adenovirus", "Parainfluenza3"], ["mpv", "rsv", "iav", "ibv", "adv", "piv"]):
+#     incidence = calculate_proportion_positive_incidence(virus, aggregation="D", window_size=1, weighting_factor=0, sum_age_groups=False, save_counts=False, pp_only=False, hosp=True, NAG=7, detrend=False, dedup=True, sac=True)
+#     window_size = 28
+#     # plot incidence by age group with gaussian smoothing
+#     fig, ax = plt.subplots(4, 2, figsize=(10, 6))
+#     for age_group in AGE_GROUP_NAMES:
+#         ax_idx = AGE_GROUP_NAMES.index(age_group)
+#         ax_row, ax_col = divmod(ax_idx, 2)
+#         ax[ax_row, ax_col].plot(incidence.index, incidence[age_group], label=age_group)
+#         ax[ax_row, ax_col].plot(incidence.index, incidence[age_group].rolling(window=window_size, win_type='gaussian', center=True).mean(std=window_size), label=f"{age_group} (gaussian)")
+#     for i in range(4):
+#         for j in range(2):
+#             ax[i, j].set_xlabel("Date")
+#             ax[i, j].set_ylabel("Incidence")
+#             ax[i, j].legend()
+#             ax[i, j].xaxis.set_major_formatter(mdates.DateFormatter("%Y-%m-%d"))
+#     plt.xticks(rotation=45)
+#     plt.tight_layout()
+#     plt.savefig(f"Figures/gaussian_{window_size}_incidence_{short_name}.png")
+#     plt.close(fig)
+#     # save gaussian smoothed incidence
+#     smoothed_incidence = incidence.copy()
+#     for age_group in AGE_GROUP_NAMES:
+#         smoothed_incidence[age_group] = incidence[age_group].rolling(window=window_size, win_type='gaussian', center=True).mean(std=window_size)
+#     # trim NAs
+#     smoothed_incidence = smoothed_incidence.dropna()
+#     smoothed_incidence.to_csv(f"Data/Processed/gaussian_{window_size}_incidence_{short_name}.csv")
 
 
 # from data_processing import calculate_proportion_positive_incidence
