@@ -232,7 +232,12 @@ from Parameters.times_and_contacts import FF as defaultFF
 from new_vax import rsv_eff_vax_rate
 from new_vax import rsv_maternal_immunity
 from new_vax import flu_eff_vax_rate
-def x_to_params(x, pathogen, lockdown, option1, option2, fixed_params = None, import_multiplier=1e-9, end_date='2025-05-01', print_params=False, rescale=None, return_contact=False, NAG=7, wrong_aging=False, birth_rate_multiplier=1.0):
+def x_to_params(x, pathogen, lockdown, option1, option2, fixed_params = None, import_multiplier=1e-9, end_date='2025-05-01', print_params=False, rescale=None, return_contact=False, NAG=7, wrong_aging=False, birth_rate_multiplier=1.0, coupling_scale=1.0):
+    """Map fitted parameters to model inputs.
+
+    Multiply each new interaction contribution by the shared coupling_scale so
+    the existing burn-in schedule ramps all enabled interactions together.
+    """
     true_NAG = 7
     if "months" in option1:
         NAG = true_NAG = 65
@@ -633,18 +638,12 @@ def x_to_params(x, pathogen, lockdown, option1, option2, fixed_params = None, im
     if "ximm" in option1:
         # get next three letters after "ximm"
         ximm_virus = option1.split("ximm")[1][:3]
-        # load smoothed incidence
-        smoothed_incidence = pd.read_csv(f"Data/Processed/gaussian_28_incidence_{ximm_virus}.csv", index_col=0, parse_dates=True)
+        smoothed_incidence = pd.read_csv(f"Data/Processed/proportional_incidence_scaled_{ximm_virus}.csv", index_col=0, parse_dates=True)
+        smoothed_incidence = smoothed_incidence.reindex(FULL_PERIOD)
+        if not np.isfinite(smoothed_incidence.to_numpy()).all():
+            raise ValueError(f"Cross-immunity incidence for {ximm_virus} must be finite for every simulation day.")
         ximm = x[n]
-        ximm_eff_vax = smoothed_incidence * ximm
-        # pad ximm_eff_vax with pre-zeros to match FULL_POINTS length
-        if ximm_eff_vax.shape[0] < len(FULL_POINTS):
-            pad_length = len(FULL_POINTS) - ximm_eff_vax.shape[0]
-            first_year = ximm_eff_vax.loc[ximm_eff_vax.index.year == ximm_eff_vax.index[0].year]
-            repeats = (pad_length + len(first_year) - 1) // len(first_year)
-            padding = pd.concat([first_year] * repeats, ignore_index=True).iloc[:pad_length]
-            ximm_eff_vax = pd.concat([padding, ximm_eff_vax], axis=0)
-        VAX_RATE = VAX_RATE + ximm_eff_vax.values
+        VAX_RATE = VAX_RATE + smoothed_incidence.to_numpy() * ximm * coupling_scale
         n += 1
 
     # if relative contact is 1-dimensional, copy it across all age groups
@@ -832,10 +831,12 @@ def parameters_names_bounds(pathogen, lockdown, option1, option2, NAG=7):
             bounds_dict["DT1"] = bounds_dict["DT2"] = bounds_dict["DT3"] = bounds_dict["F1"] = bounds_dict["F2"] = bounds_dict["F3"] = bounds_dict["F4"] = [0,1]
         if "ODipTune" in lockdown:
             bounds_dict["FO"] = [0,1]
+    if ("ximm" in option1):
+        bounds_dict["XIMM"] = [0,0.05]
     if ("daycare" in option2) and ("daycarep" not in option2):
         bounds_dict["DAYCARE"] = [0,1]
     # reorder bounds_dict to match order in x
-    bounds_dict = {key: bounds_dict[key] for key in ["BETA","SEASONALITY","OFFSET","WANE1","WANE2","IMPORT_RATE","EXTRA_IMMUNITY","FIRST_IMMUNITY","FIRST_DIS_INF_FACTOR","S_REL1","S_REL2","D_REL1","D_REL2","K_CLASS","K_AGE","I_REL_CLASS1","I_REL_CLASS2","I_REL_AGE1","I_REL_AGE2","I_REL_AGE3","I_REL_AGE4","I_REL_AGE5","I_REL_AGE6","I_REL_AGE7","I_REL_AGE8","I_REL_AGE9","I_REL1","I_REL2","P_OBS","MATERNAL_IMMUNITY","F1","F2","F3","F4","DT1","DT2","DT3","R1","R2","FO","OVERDISPERSION","AGE_OBS_YOUNG","AGE_OBS_OLD","AGE_OBS_YOUNG_OLD","AGE_OBS_MATERNAL","AGE_OBS_1","AGE_OBS_2","AGE_OBS_3","AGE_OBS_4","AGE_OBS_5","AGE_OBS_6","AGE_OBS_7","AGE_OBS_8","AGE_OBS_9","DAYCARE"]\
+    bounds_dict = {key: bounds_dict[key] for key in ["BETA","SEASONALITY","OFFSET","WANE1","WANE2","IMPORT_RATE","EXTRA_IMMUNITY","FIRST_IMMUNITY","FIRST_DIS_INF_FACTOR","S_REL1","S_REL2","D_REL1","D_REL2","K_CLASS","K_AGE","I_REL_CLASS1","I_REL_CLASS2","I_REL_AGE1","I_REL_AGE2","I_REL_AGE3","I_REL_AGE4","I_REL_AGE5","I_REL_AGE6","I_REL_AGE7","I_REL_AGE8","I_REL_AGE9","I_REL1","I_REL2","P_OBS","MATERNAL_IMMUNITY","F1","F2","F3","F4","DT1","DT2","DT3","R1","R2","FO","OVERDISPERSION","AGE_OBS_YOUNG","AGE_OBS_OLD","AGE_OBS_YOUNG_OLD","AGE_OBS_MATERNAL","AGE_OBS_1","AGE_OBS_2","AGE_OBS_3","AGE_OBS_4","AGE_OBS_5","AGE_OBS_6","AGE_OBS_7","AGE_OBS_8","AGE_OBS_9","XIMM","DAYCARE"]\
         if key in bounds_dict.keys()}
     bounds = jnp.array(list(bounds_dict.values()))
     param_names = list(bounds_dict.keys())

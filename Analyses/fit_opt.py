@@ -27,7 +27,9 @@ from data_processing import calculate_proportion_positive_incidence
 # import scipy as sp
 # import multiprocessing
 
-def get_likelihood(pathogen, lockdown, option1, option2, import_multiplier, normalize=True, hosp=True, constant_step=False, hessian=False, NAG=7, AGE_GROUPS=None, CENSUS_AGE_POP=None, first_infection_bounds=None, attack_rate_bounds=None, birth_rate_multiplier=1.0):
+def get_likelihood(pathogen, lockdown, option1, option2, import_multiplier, normalize=True, hosp=True, constant_step=False, hessian=False, NAG=7, AGE_GROUPS=None, CENSUS_AGE_POP=None, first_infection_bounds=None, attack_rate_bounds=None, birth_rate_multiplier=1.0, coupling_scale=1.0):
+    if not np.isfinite(coupling_scale) or not 0 <= coupling_scale <= 1:
+        raise ValueError("coupling_scale must be finite and within [0, 1].")
     ### load data and parameters
     start_date = '2015-07-04'
     end_date = '2025-05-01'
@@ -111,6 +113,7 @@ def get_likelihood(pathogen, lockdown, option1, option2, import_multiplier, norm
         N = jnp.prod(jnp.asarray(data.shape))
         def likelihood(x):
             sim_params = x_to_params(x, pathogen, lockdown, option1, option2, fixed_params=fixed_params, NAG=NAG, birth_rate_multiplier=birth_rate_multiplier,
+                                    coupling_scale=coupling_scale
                                     #  , rescale=bounds
                                     )
             lh = -SIS_likelihood(data, 0, sim_params, POINTS, STATE0, p_time_to_obs, mask=mask, incidence_data=True, constant_step=constant_step, hessian=hessian, NAG=NAG, AGE_GROUPS=AGE_GROUPS, max_month=max_month)
@@ -121,6 +124,7 @@ def get_likelihood(pathogen, lockdown, option1, option2, import_multiplier, norm
         N = 20 # number of data points is number of peaks + number of peak times
         def likelihood(x):
             sim_params = x_to_params(x, pathogen, lockdown, option1, option2, fixed_params=fixed_params, NAG=NAG, birth_rate_multiplier=birth_rate_multiplier,
+                                    coupling_scale=coupling_scale
                                     #  , rescale=bounds
                                     )
             lh = -peaks_and_times_likelihood(obs_per_season, peak_times, sim_params, POINTS, STATE0, p_time_to_obs, mask=mask, constant_step=constant_step, hessian=hessian, NAG=NAG, AGE_GROUPS=AGE_GROUPS, max_month=max_month)
@@ -133,6 +137,7 @@ def get_likelihood(pathogen, lockdown, option1, option2, import_multiplier, norm
         N = (N1 + N2) / 2 # average number of data points to make comparable to other likelihoods
         def likelihood(x):
             sim_params = x_to_params(x, pathogen, lockdown, option1, option2, fixed_params=fixed_params, NAG=NAG, birth_rate_multiplier=birth_rate_multiplier,
+                                    coupling_scale=coupling_scale
                                     #  , rescale=bounds
                                     )
             lh_base = -SIS_likelihood(data, daily_hospitalization_rates, sim_params, POINTS, STATE0, p_time_to_obs, mask=mask, constant_step=constant_step, hessian=hessian, NAG=NAG, AGE_GROUPS=AGE_GROUPS, max_month=max_month)
@@ -146,6 +151,7 @@ def get_likelihood(pathogen, lockdown, option1, option2, import_multiplier, norm
         N = jnp.prod(jnp.asarray(daily_hospitalization_rates.shape))
         def likelihood(x, pp_opt=None):
             sim_params = x_to_params(x, pathogen, lockdown, option1, option2, fixed_params=fixed_params, NAG=NAG, birth_rate_multiplier=birth_rate_multiplier,
+                                    coupling_scale=coupling_scale
                                     #  , rescale=bounds
                                     )
             if "pp" in option2:
@@ -172,6 +178,7 @@ def get_likelihood(pathogen, lockdown, option1, option2, import_multiplier, norm
         N = jnp.prod(jnp.asarray(daily_hospitalization_rates.shape))
         def likelihood(x, pp_opt=None, solution=None):
             sim_params = x_to_params(x, pathogen, lockdown, option1, option2, fixed_params=fixed_params, NAG=NAG, birth_rate_multiplier=birth_rate_multiplier,
+                                    coupling_scale=coupling_scale
                                     #  , rescale=bounds
                                     )
             if "pp" in option2:
@@ -184,6 +191,7 @@ def get_likelihood(pathogen, lockdown, option1, option2, import_multiplier, norm
         original_likelihood = likelihood
         def likelihood(x, pp_opt=None):
             sim_params = x_to_params(x, pathogen, lockdown, option1, option2, fixed_params=fixed_params, NAG=NAG, birth_rate_multiplier=birth_rate_multiplier,
+                                    coupling_scale=coupling_scale
                                     #  , rescale=bounds
                                     )
             solution = run_simulation(sim_params, STATE0, int(POINTS[-1]), POINTS, NAG=NAG)

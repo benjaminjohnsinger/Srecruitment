@@ -48,7 +48,7 @@ def _first_param_transformed_log_jacobian(x_transformed):
     # beta = 1 / (1 - beta_t) so |dbeta/dbeta_t| = 1 / (1 - beta_t)^2.
     return -2.0 * jnp.log(jnp.abs(1.0 - x_transformed[..., 0]))
 
-def _init_worker(pathogen, lockdown, option1, option2, NAG, census_age_pop, transform_first_param=False):
+def _init_worker(pathogen, lockdown, option1, option2, NAG, census_age_pop, transform_first_param=False, coupling_scale=1.0):
     """This runs once on each worker process when the Pool starts up."""
     global _worker_log_posterior, CENSUS_AGE_POP
     CENSUS_AGE_POP = census_age_pop
@@ -60,6 +60,7 @@ def _init_worker(pathogen, lockdown, option1, option2, NAG, census_age_pop, tran
         option2,
         NAG,
         transform_first_param=transform_first_param,
+        coupling_scale=coupling_scale,
     )
 
 def _worker_log_prob_wrapper(x):
@@ -67,9 +68,9 @@ def _worker_log_prob_wrapper(x):
     return _worker_log_posterior(x)
 # -----------------------------------------------------
 
-def get_emcee_model(pathogen, lockdown, option1, option2, NAG=7, transform_first_param=False):
+def get_emcee_model(pathogen, lockdown, option1, option2, NAG=7, transform_first_param=False, coupling_scale=1.0):
     _, bounds = parameters_names_bounds(pathogen, lockdown, option1, option2, NAG=NAG)
-    likelihood, _ = get_likelihood(pathogen, lockdown, option1, option2, 1e-9, normalize=False, NAG=NAG, CENSUS_AGE_POP=CENSUS_AGE_POP)
+    likelihood, _ = get_likelihood(pathogen, lockdown, option1, option2, 1e-9, normalize=False, NAG=NAG, CENSUS_AGE_POP=CENSUS_AGE_POP, coupling_scale=coupling_scale)
     # calculate priors based on bounds
     lower_bounds = jnp.asarray(bounds[:, 0])
     upper_bounds = jnp.asarray(bounds[:, 1])
@@ -158,7 +159,12 @@ def run_emcee(
         initial_pos = jnp.clip(candidates, lower_bounds + 1e-5, upper_bounds - 1e-5)
     else:
         initial_pos = jnp.asarray(initial_pos)
-        initial_pos = jnp.clip(initial_pos, lower_bounds + 1e-5, upper_bounds - 1e-5)
+        if initial_pos.shape != (num_walkers, len(lower_bounds)):
+            raise ValueError("Initial positions must contain one complete parameter vector per walker.")
+        if not np.all(np.isfinite(initial_pos)) or not np.all(
+            (initial_pos >= lower_bounds) & (initial_pos <= upper_bounds)
+        ):
+            raise ValueError("Initial positions must be finite and within the sampling bounds.")
 
     n_dim = int(initial_pos.shape[-1])
     default_gamma = 2.38 / jnp.sqrt(2 * n_dim)
@@ -264,27 +270,113 @@ def _load_saved_chain(sample_path, log_prob_path, n_walkers):
     log_prob = log_prob.reshape(-1, n_walkers)
     return samples, log_prob
 
-def run_burn_in_for_pathogen(key, pathogen, lockdown, option1, option2, seed, NAG, prefix, n_walkers, burn_in_size, census_age_pop, pool, transform_first_param=False, progress_interval=1):
-    sampler = run_emcee(
-        key,
-        pathogen,
-        lockdown,
-        option1,
-        option2,
-        seed,
-        NAG=NAG,
-        prefix=prefix,
-        spread=3e-2,
-        sigma=1e-4,
-        num_walkers=n_walkers,
-        num_steps=burn_in_size,
-        census_age_pop=census_age_pop,
-        pool=pool,
-        history_samples=None,
-        transform_first_param=transform_first_param,
-        startx_in_sampling_space=False,
-        progress_interval=progress_interval,
-    )
+def load_initial_positions(
+    key, sample_path, source_n_walkers, n_walkers, source_param_names,
+    param_names, bounds, source_transform_first_param=False,
+    transform_first_param=False,
+):
+    """Copy named parameters from the last ensemble; draw new ones within bounds.
+
+    Saved chains are in sampling space, unlike the physical-space result pickles.
+    When reducing the walker count, select without replacement from the last
+    complete source ensemble. New parameters use independent uniform draws over
+    their physical bounds. Identical source and target models need no additions.
+    """
+    if len(set(source_param_names)) != len(source_param_names) or len(set(param_names)) != len(param_names):
+        raise ValueError("Source and target parameter names must be unique.")
+    missing = set(source_param_names) - set(param_names)
+    if missing:
+        raise ValueError(f"Target model is missing source parameters: {sorted(missing)}")
+    bounds = np.asarray(bounds)
+    if bounds.shape != (len(param_names), 2) or not np.isfinite(bounds).all() or np.any(bounds[:, 0] >= bounds[:, 1]):
+        raise ValueError("Each target parameter must have finite, increasing bounds.")
+    if (source_transform_first_param or transform_first_param) and (
+        not source_param_names or source_param_names[0] != "BETA"
+        or not param_names or param_names[0] != "BETA"
+    ):
+        raise ValueError("Beta transformation requires BETA to be the first source and target parameter.")
+    if not 0 < n_walkers <= source_n_walkers:
+        raise ValueError("The source ensemble must have enough walkers.")
+    samples = np.loadtxt(sample_path, delimiter=',', ndmin=2)
+    if samples.shape[1] != len(source_param_names) or samples.shape[0] % source_n_walkers:
+        raise ValueError(f"Source chain has incompatible dimensions: {sample_path}")
+    if samples.shape[0] == 0:
+        raise ValueError("The source must contain a complete ensemble.")
+    source_positions = samples[-source_n_walkers:]
+    selection_key, parameter_key = jax.random.split(key)
+    indices = np.asarray(jax.random.choice(selection_key, source_n_walkers, (n_walkers,), replace=False))
+    source_positions = source_positions[indices]
+    if source_transform_first_param and not transform_first_param:
+        source_positions = np.asarray(_inverse_transform_first_param(source_positions))
+    elif transform_first_param and not source_transform_first_param:
+        source_positions = np.asarray(_transform_first_param(source_positions))
+    positions = np.empty((n_walkers, len(param_names)))
+    for index, name in enumerate(param_names):
+        if name in source_param_names:
+            positions[:, index] = source_positions[:, source_param_names.index(name)]
+        else:
+            parameter_key, subkey = jax.random.split(parameter_key)
+            positions[:, index] = np.asarray(jax.random.uniform(
+                subkey, (n_walkers,), minval=bounds[index, 0], maxval=bounds[index, 1],
+            ))
+    sampling_bounds = bounds.copy()
+    if transform_first_param:
+        sampling_bounds[0] = np.asarray(_beta_to_transformed(jnp.asarray(bounds[0])))
+    if not np.isfinite(positions).all() or np.any(
+        (positions < sampling_bounds[:, 0]) | (positions > sampling_bounds[:, 1])
+    ):
+        raise ValueError("Loaded positions must be finite and within the target parameter bounds.")
+    return positions
+
+
+def run_burn_in_for_pathogen(
+    key, pathogen, lockdown, option1, option2, seed, NAG, prefix,
+    n_walkers, burn_in_schedule, census_age_pop, initial_pos,
+    transform_first_param=False, progress_interval=1,
+):
+    """Ramp all enabled interactions together; return only the final scale-one stage.
+
+    Each stage's shared coupling_scale multiplies every interaction contribution.
+    Intermediate stages are discarded. An interrupted ramp restarts from the
+    source calibration, not from a partially completed burn-in.
+    """
+    if not burn_in_schedule or burn_in_schedule[-1][0] != 1.0:
+        raise ValueError("Burn-in must finish at coupling_scale=1.")
+    previous_scale = -1.0
+    for scale, steps in burn_in_schedule:
+        if not np.isfinite(scale) or not 0 <= scale <= 1 or scale < previous_scale:
+            raise ValueError("Burn-in scales must increase monotonically within [0, 1].")
+        if not isinstance(steps, int) or steps <= 0:
+            raise ValueError("Each burn-in stage must have a positive integer step count.")
+        previous_scale = scale
+
+    history_samples = None
+    for stage, (scale, steps) in enumerate(burn_in_schedule, start=1):
+        print(f"{pathogen}: burn-in stage {stage}/{len(burn_in_schedule)}, coupling_scale={scale:g}, steps={steps}", flush=True)
+        with Pool(
+            processes=n_walkers,
+            initializer=_init_worker,
+            initargs=(pathogen, lockdown, option1, option2, NAG, census_age_pop, transform_first_param, scale),
+        ) as pool:
+            sampler = run_emcee(
+                key, pathogen, lockdown, option1, option2, seed,
+                NAG=NAG,
+                startx=initial_pos[0],
+                initial_pos=initial_pos,
+                prefix=prefix,
+                num_walkers=n_walkers,
+                num_steps=steps,
+                census_age_pop=census_age_pop,
+                pool=pool,
+                history_samples=history_samples,
+                transform_first_param=transform_first_param,
+                startx_in_sampling_space=True,
+                progress_interval=progress_interval,
+            )
+        # Coordinates alone force recalculation of log probabilities at the new scale.
+        initial_pos = sampler.get_last_sample().coords
+        history_samples = sampler.get_chain()[-2:]
+        print(f"{pathogen}: coupling_scale={scale:g}, acceptance={np.mean(sampler.acceptance_fraction):.4f}", flush=True)
     return sampler
 
 def load_refined_chain_or_burnin(burnin_sample_path, burnin_log_prob_path, refined_sample_path, refined_log_prob_path, n_walkers, chunk_size, thinning_factor):
@@ -306,45 +398,51 @@ def load_refined_chain_or_burnin(burnin_sample_path, burnin_log_prob_path, refin
 
 if __name__ == "__main__":
 
-    option1 = "dedupsac"
+    option1 = "dedupsacximmmpv"
+    # For no interactions, use option1 = "dedupsac" and burn_in_schedule = [(1.0, 1000)].
+    source_option1 = "dedupsac"
+    source_n_walkers = 32
+    source_transform_first_param = True
     NAG = 7
     prefix = "emcee"
     from Parameters.census_population import CENSUS_AGE_POP_sac as CENSUS_AGE_POP
 
     n_walkers = 32
-    burn_in_size = 1000
+    burn_in_schedule = [
+        (0.00, 500),
+        (0.01, 500),
+        (0.03, 500),
+        (0.10, 500),
+        (0.30, 500),
+        (0.60, 500),
+        (1.00, 1000),
+    ]
     TRANSFORM_FIRST_PARAM = True
     run_label = "_betat" if TRANSFORM_FIRST_PARAM else ""
 
     lockdown = "ExponentialODipp25"
-    pathogens = ["InfluenzaA",]
-    option2s = ["maxagep035",]
+    pathogens = ["RSV",]
+    option2s = ["maxagep028",]
     seeds = [260612,]
 
     import argparse
-    parser = argparse.ArgumentParser(description="Run MCMC for a pathogen, option2, and seed. With positional arguments, report progress every 100 steps instead of a live progress bar.")
+    parser = argparse.ArgumentParser(description="Continue calibration with hMPV cross-immunity using staged burn-in, then refine at full strength. Defaults to RSV; positional arguments select pathogen, option2, and source seed and report progress every 100 steps.")
     parser.add_argument("pathogen", nargs="?")
+    parser.add_argument("option1", nargs="?")
     parser.add_argument("option2", nargs="?")
     parser.add_argument("seed", nargs="?", type=int)
     args = parser.parse_args()
     progress_interval = 1
-    if any(value is not None for value in (args.pathogen, args.option2, args.seed)):
-        if not all(value is not None for value in (args.pathogen, args.option2, args.seed)):
-            parser.error("provide all positional arguments: pathogen option2 seed")
+    if any(value is not None for value in (args.pathogen, args.option1, args.option2, args.seed)):
+        if not all(value is not None for value in (args.pathogen, args.option1, args.option2, args.seed)):
+            parser.error("provide all positional arguments: pathogen option1 option2 seed")
         pathogens = [args.pathogen]
+        option1 = args.option1
         option2s = [args.option2]
         seeds = [args.seed]
         progress_interval = 100
 
-    pools = {}
-    for pathogen, option2, seed in zip(pathogens, option2s, seeds):
-        pool = Pool(
-            processes=32, 
-            initializer=_init_worker, 
-            initargs=(pathogen, lockdown, option1, option2, NAG, CENSUS_AGE_POP, TRANSFORM_FIRST_PARAM)
-        )
-        pools[pathogen] = pool
-
+    os.makedirs("Outputs", exist_ok=True)
     for pathogen, option2, seed in zip(pathogens, option2s, seeds):
         key = jax.random.PRNGKey(260605)
         burnin_sample_path = f"Outputs/mcmc_samples_DESnooker_{prefix}{pathogen}_{lockdown}_{option1}_{option2}_{seed}{run_label}_burnin.csv"
@@ -354,6 +452,17 @@ if __name__ == "__main__":
             print(f"Found existing burn-in files for {pathogen}. Skipping burn-in and moving to refinement.")
             continue
 
+        source_sample_path = f"Outputs/mcmc_samples_DEmove_{pathogen}_{lockdown}_{source_option1}_{option2}_{seed}_refined.csv"
+        source_param_names, _ = parameters_names_bounds(pathogen, lockdown, source_option1, option2, NAG=NAG)
+        param_names, bounds = parameters_names_bounds(pathogen, lockdown, option1, option2, NAG=NAG)
+        key, initial_key = jax.random.split(key)
+        initial_pos = load_initial_positions(
+            initial_key, source_sample_path, source_n_walkers, n_walkers,
+            source_param_names, param_names, bounds,
+            source_transform_first_param=source_transform_first_param,
+            transform_first_param=TRANSFORM_FIRST_PARAM,
+        )
+        print(f"Starting {pathogen} from {source_sample_path}", flush=True)
         burnin_sampler = run_burn_in_for_pathogen(
             key,
             pathogen,
@@ -364,9 +473,9 @@ if __name__ == "__main__":
             NAG,
             prefix,
             n_walkers,
-            burn_in_size,
+            burn_in_schedule,
             CENSUS_AGE_POP,
-            pools[pathogen],
+            initial_pos,
             transform_first_param=TRANSFORM_FIRST_PARAM,
             progress_interval=progress_interval,
         )
@@ -387,6 +496,7 @@ if __name__ == "__main__":
     total_chunks = n_samples // chunk_size
 
     refined_state = {}
+    pools = {}
 
     for pathogen, option2, seed in zip(pathogens, option2s, seeds):
         key = jax.random.PRNGKey(260605)
@@ -423,6 +533,11 @@ if __name__ == "__main__":
             "completed_chunks": completed_chunks,
             "best_sample": best_sample,
         }
+        pools[pathogen] = Pool(
+            processes=n_walkers,
+            initializer=_init_worker,
+            initargs=(pathogen, lockdown, option1, option2, NAG, CENSUS_AGE_POP, TRANSFORM_FIRST_PARAM, 1.0),
+        )
 
     for chunk_n in range(total_chunks):
         for pathogen in pathogens:
@@ -430,12 +545,8 @@ if __name__ == "__main__":
             if chunk_n < state["completed_chunks"]:
                 continue
             
-            if chunk_n == 0:
-                initial_pos = None
-                history_samples = state.get("current_samples") if state["completed_chunks"] > 0 else None
-            else:    
-                initial_pos = state["current_samples"][-1]
-                history_samples = state["current_samples"]
+            initial_pos = state["current_samples"][-1]
+            history_samples = state["current_samples"]
                 
             psampler = run_emcee(
                 state["key"],
@@ -464,8 +575,9 @@ if __name__ == "__main__":
 
             new_samples = psampler.get_chain()
             new_log_prob = psampler.get_log_prob()
-            new_samples = new_samples[::thinning_factor]
-            new_log_prob = new_log_prob[::thinning_factor]
+            # Include the final generation so chunk restarts retain the endpoint.
+            new_samples = new_samples[thinning_factor - 1::thinning_factor]
+            new_log_prob = new_log_prob[thinning_factor - 1::thinning_factor]
             
             if chunk_n == 0:
                 state["current_samples"] = new_samples
