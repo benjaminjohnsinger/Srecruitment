@@ -407,7 +407,6 @@ if __name__ == "__main__":
     prefix = "emcee"
     from Parameters.census_population import CENSUS_AGE_POP_sac as CENSUS_AGE_POP
 
-    n_walkers = 32
     burn_in_schedule = [
         (0.00, 500),
         (0.01, 500),
@@ -441,6 +440,10 @@ if __name__ == "__main__":
         option2s = [args.option2]
         seeds = [args.seed]
         progress_interval = 100
+
+    # find number of parameters
+    n_params = len(parameters_names_bounds(pathogens[0], lockdown, option1, option2s[0], NAG=NAG)[0])
+    n_walkers = np.max(32, 2 * n_params)
 
     os.makedirs("Outputs", exist_ok=True)
     for pathogen, option2, seed in zip(pathogens, option2s, seeds):
