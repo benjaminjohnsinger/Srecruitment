@@ -24,9 +24,9 @@ class InitialEnsembleTests(unittest.TestCase):
         self.names = ["BETA", "AGE_OBS_1", "XIMM", "DAYCARE"]
         self.bounds = np.array([[0, 1], [0, 1], [0, 0.05], [0, 1]])
 
-    def load(self, **kwargs):
+    def load(self, n_walkers=4, **kwargs):
         return mcmc.load_initial_positions(
-            jax.random.PRNGKey(1), self.path, 4, 4,
+            jax.random.PRNGKey(1), self.path, 4, n_walkers,
             ["BETA", "AGE_OBS_1", "DAYCARE"], self.names, self.bounds, **kwargs,
         )
 
@@ -63,7 +63,7 @@ class InitialEnsembleTests(unittest.TestCase):
             self.load()
 
     def test_rejects_invalid_walker_count(self):
-        with self.assertRaisesRegex(ValueError, "enough walkers"):
+        with self.assertRaisesRegex(ValueError, "positive"):
             mcmc.load_initial_positions(
                 jax.random.PRNGKey(1), self.path, 0, 4,
                 ["BETA", "AGE_OBS_1", "DAYCARE"], self.names, self.bounds,
@@ -116,6 +116,67 @@ class InitialEnsembleTests(unittest.TestCase):
         positions = self.load(source_transform_first_param=True)
         copied = positions[:, [0, 1, 3]]
         np.testing.assert_allclose(copied[np.argsort(copied[:, 0])], self.positions)
+
+    def test_growing_ensemble_preserves_sources_and_perturbs_additions(self):
+        positions = self.load(n_walkers=10)
+        self.assertEqual(positions.shape, (10, 4))
+        copied = positions[:, [0, 1, 3]]
+        original = copied[:4]
+        np.testing.assert_array_equal(original[np.argsort(original[:, 0])], self.positions)
+        spread = 0.03 * np.std(self.positions, axis=0)
+        for addition in copied[4:]:
+            distances = np.abs(self.positions - addition)
+            self.assertTrue(np.any(np.all(distances <= spread + 1e-15, axis=1)))
+            self.assertFalse(np.any(np.all(distances == 0, axis=1)))
+        self.assertTrue(np.all(positions >= self.bounds[:, 0]))
+        self.assertTrue(np.all(positions <= self.bounds[:, 1]))
+        self.assertEqual(len(np.unique(positions[:, 2])), 10)
+        np.testing.assert_array_equal(positions, self.load(n_walkers=10))
+
+    def test_growing_transformed_ensemble_perturbs_in_physical_space(self):
+        np.savetxt(self.path, mcmc._transform_first_param(self.positions), delimiter=",")
+        positions = self.load(n_walkers=10, source_transform_first_param=True, transform_first_param=True)
+        physical = np.asarray(mcmc._inverse_transform_first_param(positions))
+        self.assertTrue(np.isfinite(positions).all())
+        self.assertTrue(np.all(physical >= self.bounds[:, 0]))
+        self.assertTrue(np.all(physical <= self.bounds[:, 1]))
+        copied = physical[:4, [0, 1, 3]]
+        np.testing.assert_allclose(copied[np.argsort(copied[:, 0])], self.positions)
+        self.assertEqual(len(np.unique(physical[:, 0])), 10)
+
+    def test_constant_parameters_at_bounds_produce_distinct_valid_additions(self):
+        source = self.positions.copy()
+        source[:, 1] = 0
+        np.savetxt(self.path, source, delimiter=",")
+        positions = self.load(n_walkers=10)
+        self.assertTrue(np.all(positions[4:, 1] > 0))
+        self.assertTrue(np.all(positions[4:, 1] <= 0.001))
+        self.assertEqual(len(np.unique(positions[4:, 1])), 6)
+
+    def test_more_parameters_than_source_walkers_yields_nondegenerate_ensemble(self):
+        rng = np.random.default_rng(12)
+        source = rng.uniform(0.2, 0.8, (8, 8))
+        np.savetxt(self.path, source, delimiter=",")
+        source_names = [f"P{i}" for i in range(8)]
+        names = source_names + ["XIMM", "INTERFERENCE"]
+        bounds = np.array([[0., 1.]] * 10)
+        positions = mcmc.load_initial_positions(
+            jax.random.PRNGKey(4), self.path, 8, 2 * len(names),
+            source_names, names, bounds,
+        )
+        self.assertEqual(positions.shape, (20, 10))
+        self.assertTrue(mcmc.emcee.ensemble.walkers_independent(positions))
+        with patch.object(mcmc, "_get_sampling_bounds", return_value=(bounds[:, 0], bounds[:, 1])), patch.object(
+            mcmc, "_worker_log_posterior",
+            side_effect=lambda x: -0.5 * np.sum(x ** 2) if np.all((x >= 0) & (x <= 1)) else -np.inf,
+        ):
+            sampler = mcmc.run_emcee(
+                jax.random.PRNGKey(5), "RSV", "Default", "dedupsac", "maxagep028",
+                260612, startx=positions[0], initial_pos=positions, num_walkers=20,
+                num_steps=2, progress_interval=100,
+            )
+        self.assertEqual(sampler.get_chain().shape, (2, 20, 10))
+        self.assertTrue(np.isfinite(sampler.get_log_prob()).all())
 
 
 class BurnInTests(unittest.TestCase):
@@ -217,6 +278,16 @@ class BurnInTests(unittest.TestCase):
 
 
 class RefinementTests(unittest.TestCase):
+    def test_traces_support_more_than_sixteen_parameters(self):
+        samples = np.zeros((2, 1, 17))
+        names = [f"P{i}" for i in range(17)]
+        for separate in (True, False):
+            with self.subTest(separate=separate), patch.object(mcmc.os, "makedirs"), patch.object(
+                mcmc.plt, "savefig",
+            ) as save:
+                mcmc.plot_traces(samples, names, "RSV", "Default", "dedupsac", "", 1, separate_walkers=separate)
+                save.assert_called_once()
+
     def test_shared_scale_is_forwarded_to_the_likelihood(self):
         with patch.object(mcmc, "parameters_names_bounds", return_value=(
             ["BETA", "XIMM", "INTERFERENCE"], np.array([[0, 1]] * 3),

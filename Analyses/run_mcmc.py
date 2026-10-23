@@ -232,11 +232,12 @@ def run_emcee(
 
 def plot_traces(mcmc_samples, param_names, pathogen, lockdown, option1, option2, seed, separate_walkers=True):
     _, n_walkers, n_params = mcmc_samples.shape
+    n_rows = max(4, (n_params + 3) // 4)
     # make directory Figures/mcmc_traces_{pathogen}_{lockdown}_{option1}_{option2}_{seed}
     if separate_walkers:
         os.makedirs(f"Figures/mcmc_traces_DESnooker_{pathogen}_{lockdown}_{option1}_{option2}_{seed}", exist_ok=True)
         for j in range(n_walkers):
-            fig, ax = plt.subplots(4,4, figsize=(10,6))
+            fig, ax = plt.subplots(n_rows, 4, figsize=(10, 1.5 * n_rows))
             for i in range(n_params):
                 ax[i//4, i%4].plot(mcmc_samples[:,j,i], color='k')
                 ax[i//4, i%4].set_title(param_names[i])
@@ -244,7 +245,7 @@ def plot_traces(mcmc_samples, param_names, pathogen, lockdown, option1, option2,
             plt.savefig(f"Figures/mcmc_traces_DESnooker_{pathogen}_{lockdown}_{option1}_{option2}_{seed}/walker_{j}.png", dpi=300, bbox_inches='tight')
             plt.close(fig)
     else:
-        fig, ax = plt.subplots(4,4, figsize=(10,6))
+        fig, ax = plt.subplots(n_rows, 4, figsize=(10, 1.5 * n_rows))
         for i in range(n_params):
             for j in range(n_walkers):
                 ax[i//4, i%4].plot(mcmc_samples[:,j,i], alpha=0.3)
@@ -279,15 +280,17 @@ def load_initial_positions(
 
     Saved chains are in sampling space, unlike the physical-space result pickles.
     When reducing the walker count, select without replacement from the last
-    complete source ensemble. New parameters use independent uniform draws over
-    their physical bounds. Identical source and target models need no additions.
+    complete source ensemble. When increasing it, retain all source walkers and
+    add copies with independent perturbations of up to 3% of the ensemble's
+    physical parameter spread (a small bounds-based spread for constant columns).
+    New parameters use independent uniform draws over their physical bounds.
     """
     if len(set(source_param_names)) != len(source_param_names) or len(set(param_names)) != len(param_names):
         raise ValueError("Source and target parameter names must be unique.")
     missing = set(source_param_names) - set(param_names)
     if missing:
         raise ValueError(f"Target model is missing source parameters: {sorted(missing)}")
-    bounds = np.asarray(bounds)
+    bounds = np.asarray(bounds, dtype=float)
     if bounds.shape != (len(param_names), 2) or not np.isfinite(bounds).all() or np.any(bounds[:, 0] >= bounds[:, 1]):
         raise ValueError("Each target parameter must have finite, increasing bounds.")
     if (source_transform_first_param or transform_first_param) and (
@@ -295,16 +298,23 @@ def load_initial_positions(
         or not param_names or param_names[0] != "BETA"
     ):
         raise ValueError("Beta transformation requires BETA to be the first source and target parameter.")
-    if not 0 < n_walkers <= source_n_walkers:
-        raise ValueError("The source ensemble must have enough walkers.")
+    if source_n_walkers <= 0 or n_walkers <= 0:
+        raise ValueError("Source and target walker counts must be positive.")
     samples = np.loadtxt(sample_path, delimiter=',', ndmin=2)
     if samples.shape[1] != len(source_param_names) or samples.shape[0] % source_n_walkers:
         raise ValueError(f"Source chain has incompatible dimensions: {sample_path}")
     if samples.shape[0] == 0:
         raise ValueError("The source must contain a complete ensemble.")
     source_positions = samples[-source_n_walkers:]
-    selection_key, parameter_key = jax.random.split(key)
-    indices = np.asarray(jax.random.choice(selection_key, source_n_walkers, (n_walkers,), replace=False))
+    selection_key, extra_key, jitter_key, parameter_key = jax.random.split(key, 4)
+    indices = np.asarray(jax.random.choice(
+        selection_key, source_n_walkers, (min(n_walkers, source_n_walkers),), replace=False,
+    ))
+    if n_walkers > source_n_walkers:
+        extra_indices = np.asarray(jax.random.choice(
+            extra_key, source_n_walkers, (n_walkers - source_n_walkers,), replace=True,
+        ))
+        indices = np.concatenate([indices, extra_indices])
     source_positions = source_positions[indices]
     if source_transform_first_param and not transform_first_param:
         source_positions = np.asarray(_inverse_transform_first_param(source_positions))
@@ -326,6 +336,25 @@ def load_initial_positions(
         (positions < sampling_bounds[:, 0]) | (positions > sampling_bounds[:, 1])
     ):
         raise ValueError("Loaded positions must be finite and within the target parameter bounds.")
+    if n_walkers > source_n_walkers:
+        physical_positions = positions
+        if transform_first_param:
+            physical_positions = np.asarray(_inverse_transform_first_param(positions))
+        copied = np.array([name in source_param_names for name in param_names])
+        spread = 0.03 * np.std(physical_positions[:source_n_walkers], axis=0)
+        spread = np.where(spread > 0, spread, 0.001 * (bounds[:, 1] - bounds[:, 0]))
+        parents = physical_positions[source_n_walkers:]
+        lower = np.maximum(bounds[:, 0], parents - spread)
+        upper = np.minimum(bounds[:, 1], parents + spread)
+        additions = np.asarray(jax.random.uniform(
+            jitter_key, parents.shape, minval=lower, maxval=upper,
+        )).copy()
+        additions[:, ~copied] = parents[:, ~copied]
+        if transform_first_param:
+            additions = np.asarray(_transform_first_param(additions))
+        if not np.isfinite(additions).all():
+            raise ValueError("Perturbed walker positions must be finite in sampling space.")
+        positions[source_n_walkers:] = additions
     return positions
 
 
@@ -441,9 +470,13 @@ if __name__ == "__main__":
         seeds = [args.seed]
         progress_interval = 100
 
-    # find number of parameters
-    n_params = len(parameters_names_bounds(pathogens[0], lockdown, option1, option2s[0], NAG=NAG)[0])
-    n_walkers = np.max(32, 2 * n_params)
+    # Red-blue moves require at least twice as many walkers as parameters.
+    n_params = max(
+        len(parameters_names_bounds(pathogen, lockdown, option1, option2, NAG=NAG)[0])
+        for pathogen, option2 in zip(pathogens, option2s)
+    )
+    n_walkers = max(32, 2 * n_params)
+    print(f"Using {n_walkers} walkers for up to {n_params} parameters.", flush=True)
 
     os.makedirs("Outputs", exist_ok=True)
     for pathogen, option2, seed in zip(pathogens, option2s, seeds):
