@@ -2392,7 +2392,7 @@ import numpy as np
 import jax
 from utils import consistent_x_from_DE
 
-def print_parameter_table(pathogens, option2s, seeds, pruners=None):
+def print_parameter_table(pathogens, option2s, seeds, pruners=None, betat=False):
     param_table = pd.DataFrame(columns=["Pathogen", "Value"])
 
     if pruners is None:
@@ -2412,7 +2412,7 @@ def print_parameter_table(pathogens, option2s, seeds, pruners=None):
     print(len(parameter_names), len(parameter_names))
     
     for pathogen, option2, seed, prune in zip(pathogens, option2s, seeds, pruners):
-        chain = load_mcmc_chain(pathogen, seed, lockdown, option1, option2, just_chain=True, prune=prune, prefix="")
+        chain = load_mcmc_chain(pathogen, seed, lockdown, option1, option2, just_chain=True, prune=prune, prefix="", betat=betat)
         consistent_xs = jax.vmap(lambda x: consistent_x_from_DE(pathogen, lockdown, option1, option2, seed, NAG=NAG, x_DE=x))(chain)
         print(consistent_xs.shape)
 

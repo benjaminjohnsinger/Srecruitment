@@ -40,6 +40,11 @@ plt.rcParams['font.serif'] = ['Palatino']
 
 from Parameters.census_population import AGE_GROUP_NAMES_sac as AGE_GROUP_NAMES, CENSUS_AGE_POP_sac as CENSUS_AGE_POP
 N_S, NAG = 3, 7
+end_date = '2025-05-01'
+EPOCH = pd.to_datetime('1970-01-01')
+END = pd.to_datetime(end_date)
+FULL_PERIOD = pd.date_range(start=EPOCH, end=END, freq='D')
+FULL_POINTS = jnp.array(date_to_t(FULL_PERIOD))
 PERIOD = pd.date_range(start=pd.to_datetime('2015-07-04'), end=pd.to_datetime('2025-05-01'), freq='D')
 POINTS = np.array(date_to_t(PERIOD))
 start_idx = int(date_to_t(PERIOD[0]) + 90 - date_to_t('2015-10-01'))
@@ -54,14 +59,14 @@ STATE0 = jnp.concatenate((jnp.array([0]), STATE0))
 
 ximm_param = 1
 pathogen = "Metapneumovirus"
-chain = load_mcmc_chain(pathogen, 260622, "ExponentialODipp25", "dedupsac", "fixage0maxagep006", just_chain=True, prune=3000)
+chain = load_mcmc_chain(pathogen, 260622, "ExponentialODipp25", "dedupsac", "fixage0maxagep006", just_chain=True, prune=100)
 calibrated_x = np.median(chain, axis=0)
 fig, ax = plt.subplots(figsize=(6.5, 4))
 # get four colors from viridis
-colors = colormaps.viridis(np.linspace(0, 1, 4))
-for i, ximm_param in enumerate([0, 100, 200, 300]):
+colors = colormaps.viridis(np.linspace(0, 1, 6))
+for i, ximm_param in enumerate([0, 0.001, 0.002, 0.003, 0.004, 0.005]):
     print(ximm_param)
-    ximm_x = np.append(calibrated_x, int(ximm_param))
+    ximm_x = np.append(calibrated_x, ximm_param)
     params = x_to_params(ximm_x, pathogen, "ExponentialODipp25", "dedupsacximmrsv", "fixage0maxagep006")
     _, _, _, p_time_to_obs, _ = pathogen_parameters(pathogen, import_multiplier=1e-9, incidence_data=False, hosp=True, NAG=NAG, dedup=True)
     from likelihood import run_simulation
@@ -73,7 +78,7 @@ for i, ximm_param in enumerate([0, 100, 200, 300]):
                             label=str(ximm_param),
                             color=colors[i])
 ax.legend()
-plt.savefig("Figures/test_ximm2.png", dpi=500)
+plt.savefig("Figures/test_ximmsc2.png", dpi=500)
 plt.close(fig)
 
 # from data_processing import calculate_proportion_positive_incidence
@@ -105,6 +110,31 @@ plt.close(fig)
 #     # trim NAs
 #     smoothed_incidence = smoothed_incidence.dropna()
 #     smoothed_incidence.to_csv(f"Data/Processed/gaussian_{window_size}_incidence_{short_name}.csv")
+#     # get proportional incidence
+#     proportional_incidence = smoothed_incidence / CENSUS_AGE_POP
+#     # rescale to maximum incidence
+#     proportional_incidence_scaled = proportional_incidence / proportional_incidence.max()
+#     # Repeat boundary seasons only outside the smoothed data, on the VAX_RATE daily index.
+#     first_season_start = pd.to_datetime("2015-10-01")
+#     first_season_end = pd.to_datetime("2016-10-01")
+#     last_season_start = pd.to_datetime("2024-05-01")
+#     last_season_end = pd.to_datetime("2025-05-01")
+#     first_season_data = proportional_incidence_scaled.loc[(proportional_incidence_scaled.index >= first_season_start) & (proportional_incidence_scaled.index < first_season_end)]
+#     last_season_data = proportional_incidence_scaled.loc[(proportional_incidence_scaled.index >= last_season_start) & (proportional_incidence_scaled.index < last_season_end)]
+#     if first_season_data.empty or last_season_data.empty:
+#         raise ValueError(f"Missing boundary-season incidence for {virus}")
+#     first_date = proportional_incidence_scaled.index.min()
+#     last_date = proportional_incidence_scaled.index.max()
+#     proportional_incidence_scaled = proportional_incidence_scaled.reindex(FULL_PERIOD)
+#     before = FULL_PERIOD < first_date
+#     after = FULL_PERIOD > last_date
+#     first_offsets = (FULL_PERIOD[before] - first_season_data.index[0]).days % len(first_season_data)
+#     last_offsets = (FULL_PERIOD[after] - last_date).days - 1
+#     proportional_incidence_scaled.loc[before] = first_season_data.iloc[first_offsets].to_numpy()
+#     proportional_incidence_scaled.loc[after] = last_season_data.iloc[last_offsets % len(last_season_data)].to_numpy()
+#     if proportional_incidence_scaled.isna().any().any():
+#         raise ValueError(f"Missing daily incidence for {virus}")
+#     proportional_incidence_scaled.to_csv(f"Data/Processed/proportional_incidence_scaled_{short_name}.csv")
 
 
 # from data_processing import calculate_proportion_positive_incidence
