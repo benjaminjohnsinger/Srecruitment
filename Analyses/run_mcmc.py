@@ -452,7 +452,7 @@ if __name__ == "__main__":
             print(f"Found existing burn-in files for {pathogen}. Skipping burn-in and moving to refinement.")
             continue
 
-        source_sample_path = f"Outputs/mcmc_samples_DEmove_{pathogen}_{lockdown}_{source_option1}_{option2}_{seed}_refined.csv"
+        source_sample_path = f"Outputs/mcmc_samples_DESnooker_emcee{pathogen}_{lockdown}_{source_option1}_{option2}_{seed}_betat_refined.csv"
         source_param_names, _ = parameters_names_bounds(pathogen, lockdown, source_option1, option2, NAG=NAG)
         param_names, bounds = parameters_names_bounds(pathogen, lockdown, option1, option2, NAG=NAG)
         key, initial_key = jax.random.split(key)
