@@ -305,6 +305,116 @@ def calculate_proportion_positive_incidence(pathogen, window_size=28, weighting_
         
     return incidence
 
+def make_data_processing_illustrations(
+    output_dir="Figures/DataProcessingIllustrations", pathogen="RSV"
+):
+    from pathlib import Path
+    import matplotlib.dates as mdates
+
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    daily_hospitalizations = pd.read_csv(
+        "Data/Processed/KPSC_ARI_nonCOVID_hospitalizations_by_day_age_group_sac_dedup.csv",
+        index_col=0,
+        parse_dates=True,
+    )
+    panel_counts_suffix = "_EV" if pathogen == "Enterovirus" else ""
+    daily_panel_counts = pd.read_csv(
+        "Data/Processed/KPSC_ARI_hospitalized_pathogen_panel_test_counts_by_hosp_day_pathogen_age_group_sac_dedup"
+        f"{panel_counts_suffix}.csv",
+        parse_dates=["Hospitalization date"],
+    )
+
+    weekly_hospitalizations = daily_hospitalizations.sum(axis=1).resample("W").sum()
+    pathogen_panel_counts = daily_panel_counts[
+        (daily_panel_counts["pathogen"] == pathogen)
+        & (daily_panel_counts["result_type"] == "Total")
+    ]
+    daily_pathogen_panel_counts = pathogen_panel_counts.groupby("Hospitalization date")["count"].sum()
+    weekly_panel_tests = daily_pathogen_panel_counts.resample("W").sum()
+
+    positivity = calculate_proportion_positive_incidence(
+        pathogen,
+        aggregation="W",
+        window_size=1,
+        weighting_factor=0,
+        sum_age_groups=True,
+        pp_only=True,
+        hosp=True,
+        dedup=True,
+        sac=True,
+    )["Total"]
+    estimated_pathogen_hospitalizations = calculate_proportion_positive_incidence(
+        pathogen,
+        aggregation="W",
+        window_size=1,
+        weighting_factor=0,
+        sum_age_groups=True,
+        pp_only=False,
+        hosp=True,
+        return_counts=True,
+        dedup=True,
+        sac=True,
+    )["Total"]
+    pathogen_slug = "".join(
+        character.lower() if character.isalnum() else "_" for character in pathogen
+    ).strip("_")
+    panel_test_filename = (
+        "respiratory_panel_tests"
+        if pathogen == "RSV"
+        else f"{pathogen_slug}_panel_tests"
+    )
+    illustrations = [
+        ("ari_hospitalizations", weekly_hospitalizations),
+        (panel_test_filename, weekly_panel_tests),
+        (f"{pathogen_slug}_test_positivity", positivity),
+        (
+            f"estimated_{pathogen_slug}_positive_ari_hospitalizations",
+            estimated_pathogen_hospitalizations,
+        ),
+    ]
+    weekly_active_days = (
+        daily_hospitalizations.sum(axis=1).gt(0)
+        | daily_pathogen_panel_counts.reindex(daily_hospitalizations.index, fill_value=0).gt(0)
+    ).resample("W").sum()
+    zero_data_weeks = (
+        weekly_hospitalizations.eq(0)
+        & weekly_panel_tests.reindex(weekly_hospitalizations.index, fill_value=0).eq(0)
+    )
+    data_gap = (
+        zero_data_weeks
+        | zero_data_weeks.shift(1, fill_value=False)
+        | zero_data_weeks.shift(-1, fill_value=False)
+        | weekly_active_days.le(1)
+    )
+    last_shared_date = min(
+        daily_hospitalizations.index.max(), daily_pathogen_panel_counts.index.max()
+    )
+    last_complete_week = last_shared_date - pd.Timedelta(
+        days=(last_shared_date.weekday() + 1) % 7
+    )
+    data_gap |= data_gap.index > last_complete_week
+
+    for filename, series in illustrations:
+        fig, ax = plt.subplots(figsize=(2, 1))
+        series = series.mask(data_gap.reindex(series.index, fill_value=False))
+        ax.plot(series.index, series.values, color="black", linewidth=0.6)
+        ax.set_ylim(bottom=0)
+        ax.xaxis.set_major_locator(mdates.YearLocator(2))
+        ax.xaxis.set_major_formatter(mdates.DateFormatter("%Y"))
+        ax.tick_params(axis="x", labelsize=5, length=2, pad=1)
+        ax.set_yticks([])
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+        ax.spines["left"].set_visible(False)
+        ax.spines["bottom"].set_color("black")
+        fig.subplots_adjust(left=0.04, right=0.99, top=0.97, bottom=0.22)
+        fig.savefig(output_dir / f"{filename}.png", dpi=300)
+        plt.close(fig)
+
+    return [output_dir / f"{filename}.png" for filename, _ in illustrations]
+
 def load_and_filter_test_data(remove_salvage=True):
     # time_start = time.time()
     test_data1 = pd.read_sas('Data/Raw/KPSC/testing.sas7bdat', format='sas7bdat', encoding='utf-8')
