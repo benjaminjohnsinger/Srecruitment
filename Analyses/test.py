@@ -58,16 +58,19 @@ STATE0 = STATE0.flatten()
 STATE0 = jnp.concatenate((jnp.array([0]), STATE0))
 
 ximm_param = 1
-pathogen = "Metapneumovirus"
-chain = load_mcmc_chain(pathogen, 260622, "ExponentialODipp25", "dedupsac", "fixage0maxagep006", just_chain=True, prune=100)
+pathogen = "RSV"
+chain = load_mcmc_chain(pathogen, 260612, "ExponentialODipp25", "dedupsac", "maxagep028", just_chain=True, prune=100)
 calibrated_x = np.median(chain, axis=0)
-fig, ax = plt.subplots(figsize=(6.5, 4))
+print(calibrated_x)
+fig, ax = plt.subplots(figsize=(5, 3))
 # get four colors from viridis
-colors = colormaps.viridis(np.linspace(0, 1, 6))
-for i, ximm_param in enumerate([0, 0.001, 0.002, 0.003, 0.004, 0.005]):
+colors = colormaps.viridis(np.linspace(0, 0.9, 3))
+for i, ximm_param in enumerate([0, 1e-6, 2e-6]):
     print(ximm_param)
     ximm_x = np.append(calibrated_x, ximm_param)
-    params = x_to_params(ximm_x, pathogen, "ExponentialODipp25", "dedupsacximmrsv", "fixage0maxagep006")
+    params = list(x_to_params(ximm_x, pathogen, "ExponentialODipp25", "dedupsacximmmpv", "maxagep028"))
+    params[4] += ximm_param*10
+    params = tuple(params)
     _, _, _, p_time_to_obs, _ = pathogen_parameters(pathogen, import_multiplier=1e-9, incidence_data=False, hosp=True, NAG=NAG, dedup=True)
     from likelihood import run_simulation
     solution = run_simulation(params, STATE0, int(POINTS[-1]), POINTS, NAG=NAG)
@@ -77,8 +80,11 @@ for i, ximm_param in enumerate([0, 0.001, 0.002, 0.003, 0.004, 0.005]):
                             p_time_to_obs=p_time_to_obs, NAG=NAG,
                             label=str(ximm_param),
                             color=colors[i])
+# ax.legend(title="Increase to\ncross-immunity and\ntransmissibility", frameon=False)
 ax.legend()
-plt.savefig("Figures/test_ximmsc2.png", dpi=500)
+ax.set_ylabel("Incidence")
+plt.title("RSV with cross-immunity from hMPV")
+plt.savefig("Figures/test_rsv_ximm_mpv_scale.png", dpi=500)
 plt.close(fig)
 
 # from data_processing import calculate_proportion_positive_incidence

@@ -321,6 +321,58 @@ def lockdown_incidence_plot(
 
     return mx
 
+def plot_rsv_exponential_lockdown_median(output_path="Figures/RSV_ExponentialODipp25_median_2020-2023.png"):
+    from pathlib import Path
+
+    import matplotlib.dates as mdates
+
+    pathogen = "RSV"
+    lockdown = "ExponentialODipp25"
+    option1 = "dedupsac"
+    option2 = "maxagep028"
+    seed = 260612
+    nag = 7
+
+    chain = load_mcmc_chain(
+        pathogen, seed, lockdown, option1, option2, just_chain=True, betat=True
+    )
+    if chain is None:
+        raise FileNotFoundError(
+            f"No fitted parameter chain found for {pathogen} {lockdown} "
+            f"{option1} {option2} seed {seed}."
+        )
+    median = np.median(chain, axis=0)
+    model_params, contact_multiplier = x_to_params(
+        jnp.asarray(median),
+        pathogen,
+        lockdown,
+        option1,
+        option2,
+        NAG=nag,
+        import_multiplier=1e-9,
+        coupling_scale=1.0,
+        end_date="2023-12-31",
+        return_contact=True,
+    )
+    dates = pd.to_datetime([t_to_date(t) for t in np.asarray(model_params[0])])
+
+    figure, axis = plt.subplots(figsize=(8, 3.5), layout="constrained")
+    axis.plot(dates, np.asarray(contact_multiplier), color="black")
+    axis.set(
+        xlabel="Date",
+        ylabel="Contact-rate multiplier",
+        xlim=(pd.Timestamp("2020-01-01"), pd.Timestamp("2023-12-31")),
+    )
+    axis.xaxis.set_major_locator(mdates.YearLocator())
+    axis.xaxis.set_major_formatter(mdates.DateFormatter("%Y"))
+    axis.spines[["top", "right"]].set_visible(False)
+
+    output = Path(output_path)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    figure.savefig(output, dpi=300, bbox_inches="tight")
+    plt.close(figure)
+    return output
+
 def lockdown_incidence_format(ax,T_LOCKDOWN,LOCKDOWN_DURATION,mx,year_window=5,year_skip=1,title='Incidence of disease'):
     # ax.set_xlim(T_LOCKDOWN-year_window*365,T_LOCKDOWN+LOCKDOWN_DURATION+year_window*365)
     # ax.set_ylim(0,mx)
@@ -1754,7 +1806,7 @@ def plot_fits(axes, n_samples=100, save_data=False, load_data=False, colors=None
             ax[age_group_idx].tick_params(axis='y', labelsize=6)
         print(f"\n", end="")
 
-def plot_fits_and_sus(axes, n_samples=100):
+def plot_fits_and_sus(axes, n_samples=100, title_font_size=8, tick_font_size=8):
     aggregation = "MS"
     agg_factor = 30.44
     factor = 100000
@@ -1771,6 +1823,7 @@ def plot_fits_and_sus(axes, n_samples=100):
         random_indices = np.random.choice(chain.shape[0], size=n_samples, replace=False)
         random_samples = chain[random_indices, :]
         from likelihood import run_simulation
+        x_to_params(random_samples[0], pathogen, lockdown, option1, option2, NAG=NAG)
         def get_solution(x):
             params = x_to_params(x, pathogen, lockdown, option1, option2, NAG=NAG)
             solution = run_simulation(params, STATE0, int(POINTS[-1]), POINTS, NAG=NAG)
@@ -1801,15 +1854,15 @@ def plot_fits_and_sus(axes, n_samples=100):
             sus = mymax*(1.18 + (sus - sus.mean())*1.7)
             ax.plot(PERIOD, sus, color='grey', linewidth=0.5, alpha=0.01)
         print("\n",end="\r")
-        ax.set_title(nice_names.get(pathogen, pathogen), fontsize=8)
+        ax.set_title(nice_names.get(pathogen, pathogen), fontsize=title_font_size)
         ax.set_xticks(pd.to_datetime(["2016-01-01", "2017-01-01", "2018-01-01", "2019-01-01", "2020-01-01", "2021-01-01", "2022-01-01", "2023-01-01", "2024-01-01", "2025-01-01",]))
-        ax.set_xticklabels(["2016", "2017", "2018", "2019", "2020", "2021", "2022", "2023", "2024", "2025",], fontsize=6)
+        ax.set_xticklabels(["2016", "2017", "2018", "2019", "2020", "2021", "2022", "2023", "2024", "2025",], fontsize=tick_font_size)
         for label in ax.get_xticklabels():
             label.set_rotation(45)
             label.set_horizontalalignment('right')
             label.set_transform(label.get_transform() + mtransforms.ScaledTranslation(5 / 72.0, 3 / 72.0, fig.dpi_scale_trans))
         ax.legend().set_visible(False)
-        ax.tick_params(axis='y', labelsize=6)
+        ax.tick_params(axis='y', labelsize=tick_font_size)
         ax.set_ylabel("")
 
 def plot_contact(ax, pathogen, option2, prune, seed, n_samples=100):
@@ -2217,7 +2270,7 @@ math_names = {
     "AGE_OBS_6": r"$\psi_{\text{40–64y}}$",
     "AGE_OBS_7": r"$\psi_{\text{≥65y}}$",
 }
-def plot_correlation_matrix_difference(ax, chain1, chain2, param_names1, param_names2, select_param_names):
+def plot_correlation_matrix_difference(ax, chain1, chain2, param_names1, param_names2, select_param_names, cbar=True):
     idxs1 = [param_names1.index(name) for name in select_param_names]
     idxs2 = [param_names2.index(name) for name in select_param_names]
     data1 = chain1[:, idxs1]
@@ -2233,7 +2286,7 @@ def plot_correlation_matrix_difference(ax, chain1, chain2, param_names1, param_n
     # set upper triangle to NA
     corr_diff[np.triu_indices_from(corr_diff, k=1)] = np.nan
     param_math_names = [math_names[name] for name in select_param_names]
-    sns.heatmap(corr_diff, xticklabels=param_math_names, yticklabels=param_math_names, center=0, cmap="bwr", ax=ax, vmin=-1.05, vmax=1.05)
+    sns.heatmap(corr_diff, xticklabels=param_math_names, yticklabels=param_math_names, center=0, cmap="bwr", ax=ax, vmin=-1.05, vmax=1.05, cbar=cbar)
     # for diagonal elements that are greater than 1, add text to their right with the value of the std_diff
     for i in range(len(select_param_names)):
         if std_diff[i] > 1.05 or std_diff[i] < -1.05:
@@ -2647,7 +2700,7 @@ def plot_phase_diagram_distance(axes, pathogens, option2s, seeds, lockdown, opti
         print(f"Finished plotting phase diagram distances for {pathogen}.")
 
 if __name__ == "__main__":
-    plt.rcParams.update({'font.size':8})
+    plt.rcParams.update({'font.size':16})
     # text type is palatino
     plt.rcParams['font.family'] = 'sans-serif'
     plt.rcParams['font.sans-serif'] = ['Helvetica']
@@ -2688,7 +2741,6 @@ if __name__ == "__main__":
     option2s = ["maxagep028","fixage0maxagep006","maxagep004","maxagep003","maxagep035","maxagep035",]
     seeds = [260612, 260622, 260612, 260612, 260612, 260612,]
     pruners = [100, 3000, 2000, 2200, 100, 100,]
-
 
     # # ==========================================
     # # Figure 1: Toy Model and FluNet Figure
@@ -2872,31 +2924,31 @@ if __name__ == "__main__":
     # # season_age_axes[0].text(-0.5, 1.1, "B", transform=season_age_axes[0].transAxes, fontsize=16, fontweight="bold")
     # # plt.savefig("Figures/KPSC_and_age_incidence.png", dpi=500)
 
-    # # #### sesonal maximum and minimum immunity vs r0 plot
-    # # fig, ax = plt.subplots(1,2,figsize=(6.5,3), layout="constrained", sharey=False, sharex=True)
-    # # for pathogen, option2, seed, color, prune in zip(pathogens, option2s, seeds, colors, pruners):
-    # #     print(pathogen)
-    # #     plot_r0_vs_population_immunity(ax[0], pathogen, option2, seed, color, r0_base=15.24, prune=prune, n_samples=2000, summary="min")
-    # #     plot_r0_vs_population_immunity(ax[1], pathogen, option2, seed, color, r0_base=15.24, prune=prune, n_samples=2000, summary="max")
-    # # for fit_ax in ax:
-    # #     x = np.linspace(1, 7, 100)
-    # #     y = 1 - 1 / x
-    # #     fit_ax.plot(x, y, color='k', linewidth=0.3, zorder=0)
-    # #     # label with "1 - 1/R0" in the middle of the line
-    # #     fit_ax.text(3.5, 1-1/3.5, r"$1 - \frac{1}{R_0}$", rotation=0, fontsize=11, color='k', ha='right', va='bottom', zorder=1)
-    # #     # build custom legend with colored squares
-    # #     handles = [plt.Line2D([0], [0], marker='s', color='w', markerfacecolor=color, markersize=8) for color in colors]
-    # #     labels = [nice_names.get(pathogen, pathogen) for pathogen in pathogens]
-    # #     fit_ax.legend(handles, labels, frameon=False, fontsize=6, loc='lower right')
-    # #     fit_ax.set_xscale('log')
-    # #     fit_ax.set_xticks([1,2,3,4,5,6,7,])
-    # #     fit_ax.set_xticklabels([1,2,3,4,5,6,7,])
-    # #     fit_ax.set_xlim(1, 7)
-    # #     fit_ax.set_ylim(0, 0.95)
-    # #     fit_ax.set_xlabel("Basic reproduction number (log scale)")
-    # # ax[0].set_ylabel("Seasonal minimum of\neffective population immunity")
-    # # ax[1].set_ylabel("Seasonal maximum of\neffective population immunity")
-    # # plt.savefig("Figures/R0_vs_population_immunity_min_max.png", dpi=500)
+    # # # #### sesonal maximum and minimum immunity vs r0 plot
+    # fig, ax = plt.subplots(1,2,figsize=(6.5,3), layout="constrained", sharey=False, sharex=True)
+    # for pathogen, option2, seed, color, prune in zip(pathogens, option2s, seeds, colors, pruners):
+    #     print(pathogen)
+    #     plot_r0_vs_population_immunity(ax[0], pathogen, option2, seed, color, r0_base=15.24, prune=prune, n_samples=2000, summary="min")
+    #     plot_r0_vs_population_immunity(ax[1], pathogen, option2, seed, color, r0_base=15.24, prune=prune, n_samples=2000, summary="max")
+    # for fit_ax in ax:
+    #     x = np.linspace(1, 7, 100)
+    #     y = 1 - 1 / x
+    #     fit_ax.plot(x, y, color='k', linewidth=0.3, zorder=0)
+    #     # label with "1 - 1/R0" in the middle of the line
+    #     fit_ax.text(3.5, 1-1/3.5, r"$1 - \frac{1}{R_0}$", rotation=0, fontsize=11, color='k', ha='right', va='bottom', zorder=1)
+    #     # build custom legend with colored squares
+    #     handles = [plt.Line2D([0], [0], marker='s', color='w', markerfacecolor=color, markersize=8) for color in colors]
+    #     labels = [nice_names.get(pathogen, pathogen) for pathogen in pathogens]
+    #     fit_ax.legend(handles, labels, frameon=False, fontsize=6, loc='lower right')
+    #     fit_ax.set_xscale('log')
+    #     fit_ax.set_xticks([1,2,3,4,5,6,7,])
+    #     fit_ax.set_xticklabels([1,2,3,4,5,6,7,])
+    #     fit_ax.set_xlim(1, 7)
+    #     fit_ax.set_ylim(0, 0.95)
+    #     fit_ax.set_xlabel("Basic reproduction number (log scale)")
+    # ax[0].set_ylabel("Seasonal maximum of\neffective population immunity")
+    # ax[1].set_ylabel("Seasonal minimum of\neffective population immunity")
+    # plt.savefig("Figures/R0_vs_population_immunity_min_max.png", dpi=500)
 
     # ### suppression order heatmaps with tropical and nontropical
     # # fig, ax = plt.subplots(1,3,figsize=(6.5,3), layout="constrained", sharey=True, sharex=True)
@@ -3293,20 +3345,20 @@ if __name__ == "__main__":
     # # plt.savefig(f"Figures/suppression_duration_order_sensitivity_r1_seas.png", dpi=300)
 
 
-    # # #### correlation matrix difference figure
-    # # fig, axes = plt.subplots(3, 2, figsize=(5, 6.5), layout="constrained", sharex=False, sharey=False)
-    # # alt_pruners = [100, 100, 400, 400, 200, 100]
-    # # for index, pathogen, option2, seed, prune, ax in zip(range(6), pathogens, option2s, seeds, pruners, axes.flatten()):
-    # #     print(f"Difference measures for {pathogen}...")
-    # #     chain2 = load_mcmc_chain(pathogen, seed, lockdown, option1, option2, just_chain=True, prune=prune, prefix="")
-    # #     chain1 = load_mcmc_chain(pathogen, [260615, 260624][pathogen=="Metapneumovirus"], ["Default", "ExponentialODipp25"][pathogen=="Metapneumovirus"], option1, "2020-01-01"+option2, just_chain=True, prune=alt_pruners[index], prefix="")
-    # #     param_names1, _ = parameters_names_bounds(pathogen, "Default", "dedupsac", "2020-01-01"+option2, NAG=NAG)
-    # #     param_names2, _ = parameters_names_bounds(pathogen, lockdown, "dedupsac", option2, NAG=NAG)
-    # #     select_param_names = [param_name for param_name in param_names1 if param_name in param_names2]
-    # #     compare_mcmc_chains(chain1, chain2, param_names1, param_names2, select_param_names)
-    # #     frob_norm_diff = plot_correlation_matrix_difference(ax, chain1, chain2, param_names1, param_names2, select_param_names)
-    # #     ax.set_title(short_names.get(pathogen, pathogen)+str(f" ({frob_norm_diff:.3f})"), fontsize=8)
-    # # plt.savefig(f"Figures/correlation_matrix_difference_DESnooker.png", dpi=300)
+    # #### correlation matrix difference figure
+    # fig, axes = plt.subplots(2, 3, figsize=(10, 4.5), layout="constrained", sharex=False, sharey=False)
+    # alt_pruners = [100, 100, 400, 400, 200, 100]
+    # for index, pathogen, option2, seed, prune, ax in zip(range(6), pathogens, option2s, seeds, pruners, axes.flatten()):
+    #     print(f"Difference measures for {pathogen}...")
+    #     chain2 = load_mcmc_chain(pathogen, seed, lockdown, option1, option2, just_chain=True, prune=prune, prefix="")
+    #     chain1 = load_mcmc_chain(pathogen, [260615, 260624][pathogen=="Metapneumovirus"], ["Default", "ExponentialODipp25"][pathogen=="Metapneumovirus"], option1, "2020-01-01"+option2, just_chain=True, prune=alt_pruners[index], prefix="")
+    #     param_names1, _ = parameters_names_bounds(pathogen, "Default", "dedupsac", "2020-01-01"+option2, NAG=NAG)
+    #     param_names2, _ = parameters_names_bounds(pathogen, lockdown, "dedupsac", option2, NAG=NAG)
+    #     select_param_names = [param_name for param_name in param_names1 if param_name in param_names2]
+    #     compare_mcmc_chains(chain1, chain2, param_names1, param_names2, select_param_names)
+    #     frob_norm_diff = plot_correlation_matrix_difference(ax, chain1, chain2, param_names1, param_names2, select_param_names, cbar=index % 3 == 2)
+    #     ax.set_title(short_names.get(pathogen, pathogen)+str(f" (norm change: {frob_norm_diff:.3f})"), fontsize=8)
+    # plt.savefig(f"Figures/correlation_matrix_difference_DESnooker_2x3.png", dpi=300)
 
 
     # # # ==========================================
@@ -3371,27 +3423,27 @@ if __name__ == "__main__":
     # # # # plt.tight_layout()
     # # # # plt.savefig(f"Figures/suppression_rank_heatmap.png", dpi=300)
 
-    # # # # ## plot MCMC corners and traces for all pathogens
-    for pathogen, option2, seed, pruner in zip(pathogens, option2s, seeds, pruners):
-        plot_mcmc_corner(pathogen, lockdown, option1, option2, seed, prune=pruner)
-        fig, axes = plt.subplots(4, 4, figsize=(13.3,7.5), sharex=True)
-        # Calculate this once to avoid repeating the function call
-        n_params = len(parameters_names_bounds(pathogen, lockdown, option1, option2, NAG=NAG)[0])
-        plot_mcmc_traces(axes.flatten(), pathogen, lockdown, option1, option2, seed, prune=pruner)
-        fig.suptitle(f"MCMC traces for {nice_names.get(pathogen, pathogen)}", fontsize=16)
-        for i, ax in enumerate(axes.flatten()):
-            if i >= n_params:
-                ax.axis('off')
-        for col in range(axes.shape[1]):
-            for row in reversed(range(axes.shape[0])):
-                flat_idx = row * axes.shape[1] + col
-                if flat_idx < n_params:
-                    axes[row, col].tick_params(labelbottom=True)
-                    axes[row, col].set_xlabel("Iteration number")
-                    break
-        plt.tight_layout()
-        plt.savefig(f"Figures/mcmc_traces_{pathogen}_{lockdown}_{option1}_{option2}_{seed}_slide2.png", dpi=300)
-        plt.close()
+    # # # # # ## plot MCMC corners and traces for all pathogens
+    # for pathogen, option2, seed, pruner in zip(pathogens, option2s, seeds, pruners):
+    #     plot_mcmc_corner(pathogen, lockdown, option1, option2, seed, prune=pruner)
+    #     fig, axes = plt.subplots(4, 4, figsize=(13.3,7.5), sharex=True)
+    #     # Calculate this once to avoid repeating the function call
+    #     n_params = len(parameters_names_bounds(pathogen, lockdown, option1, option2, NAG=NAG)[0])
+    #     plot_mcmc_traces(axes.flatten(), pathogen, lockdown, option1, option2, seed, prune=pruner)
+    #     fig.suptitle(f"MCMC traces for {nice_names.get(pathogen, pathogen)}", fontsize=16)
+    #     for i, ax in enumerate(axes.flatten()):
+    #         if i >= n_params:
+    #             ax.axis('off')
+    #     for col in range(axes.shape[1]):
+    #         for row in reversed(range(axes.shape[0])):
+    #             flat_idx = row * axes.shape[1] + col
+    #             if flat_idx < n_params:
+    #                 axes[row, col].tick_params(labelbottom=True)
+    #                 axes[row, col].set_xlabel("Iteration number")
+    #                 break
+    #     plt.tight_layout()
+    #     plt.savefig(f"Figures/mcmc_traces_{pathogen}_{lockdown}_{option1}_{option2}_{seed}_slide2.png", dpi=300)
+    #     plt.close()
 
     # # ## Generate supplemental figures of all FluNet timeseries
     # # directory_path = "Data/Processed/FluNetTimeseries/"

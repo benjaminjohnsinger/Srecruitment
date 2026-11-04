@@ -212,6 +212,44 @@ class BurnInTests(unittest.TestCase):
             np.testing.assert_array_equal(run.call_args_list[i].kwargs["history_samples"], chains[i - 1])
             self.assertTrue(run.call_args_list[i].kwargs["startx_in_sampling_space"])
 
+    def test_saves_one_scale_labelled_trace_per_stage(self):
+        positions = np.arange(12, dtype=float).reshape(4, 3)
+        chain = np.stack([positions, positions + 1])
+        sampler = SimpleNamespace(
+            get_last_sample=lambda: SimpleNamespace(coords=chain[-1]),
+            get_chain=lambda: chain,
+            acceptance_fraction=np.ones(4) / 4,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            trace_dir = Path(tmp) / "burnin"
+            trace_dir.mkdir()
+            (trace_dir / "stage_09_coupling_scale_0.5.png").write_bytes(b"stale")
+            (trace_dir / "notes.txt").write_text("keep")
+            with patch.object(mcmc, "Pool"), patch.object(mcmc, "run_emcee", return_value=sampler):
+                mcmc.run_burn_in_for_pathogen(
+                    jax.random.PRNGKey(1), "RSV", "ExponentialODipp25",
+                    "dedupsacximmmpv", "maxagep028", 260612, 7, "emcee",
+                    4, [(0, 2), (0.01, 2), (1, 2)], np.ones(7), positions,
+                    progress_interval=100, trace_dir=str(trace_dir), param_names=["A", "B", "C"],
+                )
+            self.assertEqual(
+                sorted(p.name for p in trace_dir.iterdir()),
+                ["notes.txt", "stage_01_coupling_scale_0.png",
+                 "stage_02_coupling_scale_0.01.png", "stage_03_coupling_scale_1.png"],
+            )
+
+    def test_trace_plot_title_includes_scale(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(mcmc.plt, "savefig") as savefig, patch.object(
+            mcmc.plt.Figure, "suptitle",
+        ) as suptitle:
+            path = str(Path(tmp) / "stage.png")
+            mcmc.plot_traces(
+                np.zeros((2, 4, 3)), ["A", "B", "C"], "RSV", "L", "o1", "o2", 1,
+                separate_walkers=False, output_path=path, title="coupling_scale=0.03",
+            )
+        suptitle.assert_called_once_with("coupling_scale=0.03")
+        self.assertEqual(savefig.call_args.args[0], path)
+
     def test_rejects_invalid_schedule_before_starting_workers(self):
         for schedule in ([], [(0, 1)], [(1, 0)], [(0.5, 1), (0.1, 1), (1, 1)], [(float("nan"), 1), (1, 1)]):
             with self.subTest(schedule=schedule), patch.object(mcmc, "Pool") as pool:

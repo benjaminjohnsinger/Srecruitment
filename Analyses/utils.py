@@ -982,13 +982,14 @@ import numpy as np
 import glob
 import numpy as np
 
-def load_mcmc_chain(pathogen, seed, lockdown, option1, option2, prefix="", prune=0, just_chain=False):
+def load_mcmc_chain(pathogen, seed, lockdown, option1, option2, prefix="", prune=0, just_chain=False, betat=False):
     base_name = f"{pathogen}_{lockdown}_{option1}_{option2}_{seed}"
     p_mid = prefix if prefix else "*"
+    betat_suffix = "_betat" if betat else ""
     patterns = [
-        f"Outputs/mcmc_samples_DESnooker_{p_mid}{base_name}_refined.csv",
-        f"Outputs/mcmc_samples_DESnooker_{p_mid}{base_name}_refined_nonadaptive.csv",
-        f"Outputs/mcmc_samples_DE*ove_{p_mid}{base_name}_refined.csv"
+        f"Outputs/mcmc_samples_DESnooker_{p_mid}{base_name}{betat_suffix}_refined.csv",
+        f"Outputs/mcmc_samples_DESnooker_{p_mid}{base_name}{betat_suffix}_refined_nonadaptive.csv",
+        f"Outputs/mcmc_samples_DE*ove_{p_mid}{base_name}{betat_suffix}_refined.csv"
     ]
     filepath_chain = next((m for p in patterns for m in glob.glob(p)), None)
     if not filepath_chain:
@@ -1004,6 +1005,9 @@ def load_mcmc_chain(pathogen, seed, lockdown, option1, option2, prefix="", prune
     except OSError:
         print(f"Error reading chain file: {filepath_chain}")
         return None
+
+    if betat:
+        chain[:, 0] = 1.0 / (1.0 - chain[:, 0])
     
     if just_chain:
         return chain

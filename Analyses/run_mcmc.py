@@ -230,7 +230,7 @@ def run_emcee(
 
     return sampler
 
-def plot_traces(mcmc_samples, param_names, pathogen, lockdown, option1, option2, seed, separate_walkers=True):
+def plot_traces(mcmc_samples, param_names, pathogen, lockdown, option1, option2, seed, separate_walkers=True, output_path=None, title=None):
     _, n_walkers, n_params = mcmc_samples.shape
     n_rows = max(4, (n_params + 3) // 4)
     # make directory Figures/mcmc_traces_{pathogen}_{lockdown}_{option1}_{option2}_{seed}
@@ -250,8 +250,12 @@ def plot_traces(mcmc_samples, param_names, pathogen, lockdown, option1, option2,
             for j in range(n_walkers):
                 ax[i//4, i%4].plot(mcmc_samples[:,j,i], alpha=0.3)
             ax[i//4, i%4].set_title(param_names[i])
+        if title is not None:
+            fig.suptitle(title)
         plt.tight_layout()
-        plt.savefig(f"Figures/mcmc_traces_DESnooker_{pathogen}_{lockdown}_{option1}_{option2}_{seed}all_walkers.png", dpi=300, bbox_inches='tight')
+        if output_path is None:
+            output_path = f"Figures/mcmc_traces_DESnooker_{pathogen}_{lockdown}_{option1}_{option2}_{seed}all_walkers.png"
+        plt.savefig(output_path, dpi=300, bbox_inches='tight')
         plt.close(fig)
 
 def _load_saved_chain(sample_path, log_prob_path, n_walkers):
@@ -361,13 +365,14 @@ def load_initial_positions(
 def run_burn_in_for_pathogen(
     key, pathogen, lockdown, option1, option2, seed, NAG, prefix,
     n_walkers, burn_in_schedule, census_age_pop, initial_pos,
-    transform_first_param=False, progress_interval=1,
+    transform_first_param=False, progress_interval=1, trace_dir=None, param_names=None,
 ):
     """Ramp all enabled interactions together; return only the final scale-one stage.
 
     Each stage's shared coupling_scale multiplies every interaction contribution.
-    Intermediate stages are discarded. An interrupted ramp restarts from the
-    source calibration, not from a partially completed burn-in.
+    Intermediate samples are not saved, but each stage can be plotted to
+    trace_dir. An interrupted ramp restarts from the source calibration, not
+    from a partially completed burn-in.
     """
     if not burn_in_schedule or burn_in_schedule[-1][0] != 1.0:
         raise ValueError("Burn-in must finish at coupling_scale=1.")
@@ -378,6 +383,13 @@ def run_burn_in_for_pathogen(
         if not isinstance(steps, int) or steps <= 0:
             raise ValueError("Each burn-in stage must have a positive integer step count.")
         previous_scale = scale
+    if trace_dir is not None:
+        if param_names is None:
+            raise ValueError("Parameter names are required for burn-in trace plots.")
+        os.makedirs(trace_dir, exist_ok=True)
+        for filename in os.listdir(trace_dir):
+            if filename.startswith("stage_") and "_coupling_scale_" in filename and filename.endswith(".png"):
+                os.remove(os.path.join(trace_dir, filename))
 
     history_samples = None
     for stage, (scale, steps) in enumerate(burn_in_schedule, start=1):
@@ -405,6 +417,13 @@ def run_burn_in_for_pathogen(
         # Coordinates alone force recalculation of log probabilities at the new scale.
         initial_pos = sampler.get_last_sample().coords
         history_samples = sampler.get_chain()[-2:]
+        if trace_dir is not None:
+            plot_traces(
+                sampler.get_chain(), param_names, pathogen, lockdown, option1, option2, seed,
+                separate_walkers=False,
+                output_path=os.path.join(trace_dir, f"stage_{stage:02d}_coupling_scale_{scale:g}.png"),
+                title=f"{pathogen} burn-in stage {stage}/{len(burn_in_schedule)}: coupling_scale={scale:g}",
+            )
         print(f"{pathogen}: coupling_scale={scale:g}, acceptance={np.mean(sampler.acceptance_fraction):.4f}", flush=True)
     return sampler
 
@@ -430,22 +449,22 @@ if __name__ == "__main__":
     option1 = "dedupsacximmmpv"
     # For no interactions, use option1 = "dedupsac" and burn_in_schedule = [(1.0, 1000)].
     source_option1 = "dedupsac"
-    source_n_walkers = 32
-    source_transform_first_param = True
+    source_n_walkers = 64
+    source_transform_first_param = False
     NAG = 7
-    prefix = "emcee"
+    prefix = ""
     from Parameters.census_population import CENSUS_AGE_POP_sac as CENSUS_AGE_POP
 
     burn_in_schedule = [
         (0.00, 500),
         (0.01, 500),
-        (0.03, 500),
+        (0.02, 500),
+        (0.05, 500),
         (0.10, 500),
-        (0.30, 500),
-        (0.60, 500),
+        (0.50, 500),
         (1.00, 1000),
     ]
-    TRANSFORM_FIRST_PARAM = True
+    TRANSFORM_FIRST_PARAM = False
     run_label = "_betat" if TRANSFORM_FIRST_PARAM else ""
 
     lockdown = "ExponentialODipp25"
@@ -488,7 +507,7 @@ if __name__ == "__main__":
             print(f"Found existing burn-in files for {pathogen}. Skipping burn-in and moving to refinement.")
             continue
 
-        source_sample_path = f"Outputs/mcmc_samples_DESnooker_emcee{pathogen}_{lockdown}_{source_option1}_{option2}_{seed}_betat_refined.csv"
+        source_sample_path = f"Outputs/mcmc_samples_DEMove_{pathogen}_{lockdown}_{source_option1}_{option2}_{seed}{'_betat' if source_transform_first_param else ''}_refined.csv"
         source_param_names, _ = parameters_names_bounds(pathogen, lockdown, source_option1, option2, NAG=NAG)
         param_names, bounds = parameters_names_bounds(pathogen, lockdown, option1, option2, NAG=NAG)
         key, initial_key = jax.random.split(key)
@@ -499,6 +518,8 @@ if __name__ == "__main__":
             transform_first_param=TRANSFORM_FIRST_PARAM,
         )
         print(f"Starting {pathogen} from {source_sample_path}", flush=True)
+        trace_param_names = ["BETA_TRANSFORMED"] + param_names[1:] if TRANSFORM_FIRST_PARAM else param_names
+        burnin_trace_dir = f"Figures/mcmc_burnin_traces_DESnooker_{prefix}{pathogen}_{lockdown}_{option1}_{option2}_{seed}{run_label}"
         burnin_sampler = run_burn_in_for_pathogen(
             key,
             pathogen,
@@ -514,6 +535,8 @@ if __name__ == "__main__":
             initial_pos,
             transform_first_param=TRANSFORM_FIRST_PARAM,
             progress_interval=progress_interval,
+            trace_dir=burnin_trace_dir,
+            param_names=trace_param_names,
         )
         acceptance_fraction = np.mean(burnin_sampler.acceptance_fraction)
         print(f"Acceptance fraction: {acceptance_fraction:.4f}")

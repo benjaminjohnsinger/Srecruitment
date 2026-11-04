@@ -19,8 +19,11 @@ def get_jax_arrays_from_vax_csv(file, age_group_names=AGE_GROUP_NAMES):
         vax_pivot = vax_pivot.reindex(columns=age_group_names)
     else:
         vax_pivot = vax_df[["time", "cumulative_proportion_vaccinated"]].set_index("time")
-    vax_idx = jnp.array(vax_pivot.index)
-    vax_np = jnp.array(vax_pivot.values)
+    # These results are cached, so they must be concrete arrays even when first
+    # requested inside a jit/vmap trace; otherwise a tracer leaks into the cache.
+    with jax.ensure_compile_time_eval():
+        vax_idx = jnp.array(vax_pivot.index.to_numpy())
+        vax_np = jnp.array(vax_pivot.values)
     return vax_idx, vax_np
 
 #### Influenza vax rates #####
