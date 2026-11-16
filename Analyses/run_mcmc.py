@@ -671,7 +671,7 @@ def load_refined_chain_or_burnin(
 
 
 if __name__ == "__main__":
-    option1 = "dedupsacximmmpv"
+    option1 = "dedupsacbb"
     # For no interactions, use option1 = "dedupsac" and burn_in_schedule = [(1.0, 1000)].
     source_option1 = "dedupsac"
     source_n_walkers = 32
@@ -731,9 +731,7 @@ if __name__ == "__main__":
         seeds = [args.seed]
         progress_interval = 100
     if "bb" in option1 and "ximm" in option1:
-        parser.error(
-            "beta-binomial and cross-immunity targets must be fit separately"
-        )
+        parser.error("beta-binomial and cross-immunity targets must be fit separately")
     ramp_label = "_rhoscale" if "bb" in option1 else ""
 
     # Red-blue moves require at least twice as many walkers as parameters.
