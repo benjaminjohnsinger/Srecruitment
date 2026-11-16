@@ -55,3 +55,11 @@ my_settings = ParamSettings(
 # Returns TRUE.
 print("Exponential" in my_settings.lockdown_shape)
 print(my_settings.virus == V.IA)
+
+match my_settings.lockdown_shape:
+    case LockdownShape.DEFAULT:
+        print("Default lockdown shape")
+    case LockdownShape.FLEXSTEPWISE:
+        print("FlexStepwise lockdown shape")
+    case LockdownShape.EXPONENTIAL:
+        print("Exponential lockdown shape")
