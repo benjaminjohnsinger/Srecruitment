@@ -4864,7 +4864,7 @@ if __name__ == "__main__":
             "Data/Processed/contact_matrices/KP"
             + ["", "_split"][NAG > 7]
             + ["", "_sac"]["sac" in option1]
-            + "_contact_all_US_Census.csv",
+            + "_contact_all_Mistry.csv",
             delimiter=",",
             header=None,
         ).values
@@ -4950,8 +4950,13 @@ if __name__ == "__main__":
         100,
     ]
 
-    option1 = "dedupsacbb"
-    print_parameter_table(["RSV"], ["maxagep028"], [260612], pruners=[0])
+    # option1 = "dedupsacbb"
+    # print_parameter_table(["RSV"], ["maxagep028"], [260612], pruners=[0])
+
+    fig, ax = plt.subplots(6, 1, figsize=(6.5, 8))
+    plot_fits_and_sus(ax, 400)
+    plt.savefig("Figures/Figure2_panelA_with_mistry.pdf", dpi=300, bbox_inches="tight")
+    plt.close()
 
     # # ==========================================
     # # Figure 1: Toy Model and FluNet Figure
