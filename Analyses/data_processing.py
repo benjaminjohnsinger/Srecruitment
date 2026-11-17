@@ -853,22 +853,18 @@ def load_and_filter_clinical_data(exclude_covid=True, settings=["Hospital admiss
                 ).dt.days
             )
 
-            # Mark records with COVID within 14 days
-            merged["exclude"] = merged["days_diff"] <= 14
-
-            # Get indices to exclude (keep only the first match per record)
-            exclude_mask = merged["exclude"].fillna(False)
+            keys = ["StudyID", "Hospitalization date"]
+            excluded_admissions = pd.MultiIndex.from_frame(
+                merged.loc[merged["days_diff"] <= 14, keys]
+            )
+            admission_index = pd.MultiIndex.from_frame(clinical_data[keys])
+            exclude_mask = admission_index.isin(excluded_admissions)
 
             print(
-                f"Excluding {exclude_mask.sum()} records with COVID diagnoses within 14 days"
+                f"Excluding {exclude_mask.sum()} clinical records "
+                "with COVID diagnoses within 14 days"
             )
-
-            # Keep only rows where exclude is False
-            clinical_data = (
-                merged[~exclude_mask]
-                .drop(columns=["COVID_date", "days_diff", "exclude"])
-                .reset_index(drop=True)
-            )
+            clinical_data = clinical_data.loc[~exclude_mask].reset_index(drop=True)
 
     return clinical_data
 
