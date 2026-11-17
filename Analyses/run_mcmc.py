@@ -682,8 +682,6 @@ if __name__ == "__main__":
 
     burn_in_schedule = [
         (0.00, 500),
-        (0.01, 500),
-        (0.02, 500),
         (0.05, 500),
         (0.10, 500),
         (0.50, 500),
@@ -694,12 +692,12 @@ if __name__ == "__main__":
 
     lockdown = "ExponentialODipp25"
     pathogens = [
-        "RSV",
+        "Metapneumovirus",
+        "InfluenzaA",
     ]
-    option2s = [
-        "maxagep028",
-    ]
+    option2s = ["fixage0maxagep006", "maxagep035"]
     seeds = [
+        260622,
         260612,
     ]
 
@@ -759,8 +757,7 @@ if __name__ == "__main__":
                 f"Found existing burn-in files for {pathogen}. Skipping burn-in and moving to refinement."
             )
             continue
-
-        source_sample_path = f"Outputs/mcmc_samples_DEMove_{pathogen}_{lockdown}_{source_option1}_{option2}_{seed}{'_betat' if source_transform_first_param else ''}_refined.csv"
+        source_sample_path = f"Outputs/mcmc_samples_DESnooker_emcee{pathogen}_{lockdown}_{source_option1}_{option2}_{seed}{'_betat' if source_transform_first_param else ''}_refined.csv"
         source_param_names, _ = parameters_names_bounds(
             pathogen, lockdown, source_option1, option2, NAG=NAG
         )
