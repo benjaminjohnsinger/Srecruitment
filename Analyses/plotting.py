@@ -3450,6 +3450,7 @@ def plot_mcmc_traces(
     prune=0,
     plotted_prune=0,
     annotate=True,
+    betat=False,
 ):
     chain = load_mcmc_chain(
         pathogen,
@@ -3460,6 +3461,7 @@ def plot_mcmc_traces(
         just_chain=True,
         prune=plotted_prune,
         prefix="",
+        betat=betat,
     )
     param_names, _ = parameters_names_bounds(
         pathogen, lockdown, option1, option2, NAG=NAG
@@ -3492,7 +3494,7 @@ def plot_mcmc_traces(
 
 
 def plot_mcmc_corner(
-    pathogen, lockdown, option1, option2, seed, filename=None, prune=0
+    pathogen, lockdown, option1, option2, seed, filename=None, prune=0, betat=False
 ):
     chain = load_mcmc_chain(
         pathogen,
@@ -3503,6 +3505,7 @@ def plot_mcmc_corner(
         just_chain=True,
         prune=prune,
         prefix="",
+        betat=betat,
     )
     param_names, _ = parameters_names_bounds(
         pathogen, lockdown, option1, option2, NAG=NAG
@@ -4864,7 +4867,7 @@ if __name__ == "__main__":
             "Data/Processed/contact_matrices/KP"
             + ["", "_split"][NAG > 7]
             + ["", "_sac"]["sac" in option1]
-            + "_contact_all_Mistry.csv",
+            + "_contact_all_US_Census.csv",
             delimiter=",",
             header=None,
         ).values
@@ -4950,13 +4953,18 @@ if __name__ == "__main__":
         100,
     ]
 
-    # option1 = "dedupsacbb"
-    # print_parameter_table(["RSV"], ["maxagep028"], [260612], pruners=[0])
+    option1 = "dedupsacbb"
+    pruners = [0, 0, 0, 0, 800, 0]
 
-    fig, ax = plt.subplots(6, 1, figsize=(6.5, 8))
-    plot_fits_and_sus(ax, 400)
-    plt.savefig("Figures/Figure2_panelA_with_mistry.pdf", dpi=300, bbox_inches="tight")
-    plt.close()
+    for pathogen, option2, seed, pruner in zip(pathogens, option2s, seeds, pruners):
+        fig, axes = plt.subplots(5, 5, figsize=(8, 6))
+        plot_mcmc_traces(
+            axes, pathogen, lockdown, option1, option2, seed, prune=pruner, betat=True
+        )
+        plt.savefig(
+            f"Figures/{pathogen}_mcmc_traces_bb.pdf", dpi=300, bbox_inches="tight"
+        )
+        plt.close()
 
     # # ==========================================
     # # Figure 1: Toy Model and FluNet Figure
