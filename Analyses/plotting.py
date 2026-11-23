@@ -4840,7 +4840,7 @@ def plot_phase_diagram_distance(
 
 
 if __name__ == "__main__":
-    plt.rcParams.update({"font.size": 16})
+    plt.rcParams.update({"font.size": 8})
     # text type is palatino
     plt.rcParams["font.family"] = "sans-serif"
     plt.rcParams["font.sans-serif"] = ["Helvetica"]
@@ -4958,7 +4958,7 @@ if __name__ == "__main__":
     pruners = [100, 100, 100, 100, 800, 100]
 
     for pathogen, option2, seed, pruner in zip(pathogens, option2s, seeds, pruners):
-        fig, axes = plt.subplots(4, 5, figsize=(13.3, 7.5))
+        fig, axes = plt.subplots(5, 4, figsize=(8.5, 8.5))
         plot_mcmc_traces(
             axes.flatten(),
             pathogen,
@@ -4969,9 +4969,8 @@ if __name__ == "__main__":
             prune=pruner,
             betat=True,
         )
-        plt.savefig(
-            f"Figures/{pathogen}_mcmc_traces_bb.pdf", dpi=300, bbox_inches="tight"
-        )
+        plt.savefig(f"Figures/{pathogen}_mcmc_traces_bb.png", dpi=300)
+        plt.tight_layout()
         plt.close()
 
     # # ==========================================
