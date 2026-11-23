@@ -4846,7 +4846,7 @@ if __name__ == "__main__":
     plt.rcParams["font.sans-serif"] = ["Helvetica"]
 
     seed = 260531
-    option1 = "dedupsac"
+    option1 = "dedupsacbb"
     lockdown = "ExponentialODipLinear"
 
     NAG = 7 + ("split" in option1)
@@ -4892,6 +4892,7 @@ if __name__ == "__main__":
     daily_hospitalization_rates_pd = pd.read_csv(
         "Data/Processed/KPSC_ARI_nonCOVID_hospitalization_rates_by_day_age_group"
         + ["", "_split"][NAG > 7]
+        + ["", "_sac"]["sac" in option1]
         + ["", "_detrended"]["detrend" in option1]
         + ["", "_dedup"]["dedup" in option1]
         + ".csv",
@@ -4953,8 +4954,8 @@ if __name__ == "__main__":
         100,
     ]
 
-    option1 = "dedupsacbb"
-    pruners = [0, 0, 0, 0, 800, 0]
+    # option1 = "dedupsacbb"
+    pruners = [100, 100, 100, 100, 800, 100]
 
     for pathogen, option2, seed, pruner in zip(pathogens, option2s, seeds, pruners):
         fig, axes = plt.subplots(5, 5, figsize=(8, 6))
