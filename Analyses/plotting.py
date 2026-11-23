@@ -4958,9 +4958,16 @@ if __name__ == "__main__":
     pruners = [100, 100, 100, 100, 800, 100]
 
     for pathogen, option2, seed, pruner in zip(pathogens, option2s, seeds, pruners):
-        fig, axes = plt.subplots(5, 5, figsize=(8, 6))
+        fig, axes = plt.subplots(4, 5, figsize=(13.3, 7.5))
         plot_mcmc_traces(
-            axes, pathogen, lockdown, option1, option2, seed, prune=pruner, betat=True
+            axes.flatten(),
+            pathogen,
+            lockdown,
+            option1,
+            option2,
+            seed,
+            prune=pruner,
+            betat=True,
         )
         plt.savefig(
             f"Figures/{pathogen}_mcmc_traces_bb.pdf", dpi=300, bbox_inches="tight"
