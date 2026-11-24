@@ -1059,28 +1059,22 @@ if __name__ == "__main__":
         np.arange(65 * 12, 100 * 12),
     ]
     time_start = time.time()
-    test_data = load_and_filter_test_data(remove_salvage=True, salvage_only=False)
+    test_data = load_and_filter_test_data(remove_salvage=False)
     time_test = time.time()
     print(f"Time to load test data: {time_test - time_start:.2f}s")
 
-    test_data_panel = filter_to_panel_tests(test_data)
+    test_data = filter_to_panel_tests(test_data)
     time_panel = time.time()
     print(f"Time to filter to panel tests: {time_panel - time_test:.2f}s")
 
     # print size of panel and non-panel test data
-    print(f"Size of panel test data: {test_data_panel.shape}")
-    print(
-        f"Size of non-panel test data: {test_data.shape[0] - test_data_panel.shape[0]}"
-    )
+    print(f"Size of panel test data: {test_data.shape}")
+    print(f"Size of non-panel test data: {test_data.shape[0] - test_data.shape[0]}")
 
     hospitalization_data = load_and_filter_clinical_data(
         exclude_covid=True,
         settings=[
-            "Physician office",
-            "Urgent care",
-            "Emergency department",
             "Hospital admission",
-            "Telehealth",
         ],
     )
     time_hosp = time.time()
@@ -1135,72 +1129,157 @@ if __name__ == "__main__":
         f"Proportion of study_ids in test_data that appear in hospitalization_data: {study_ids_in_hospitalization.mean():.2%}"
     )
 
-    # test_data = merge_tests(test_data, hospitalization_data_filtered)
-    # test_data = filter_multiple_testing(test_data)
-    # print(test_data.columns)
-    # daily_test_counts = get_daily_test_counts(test_data)
-    # print(f"Time to process test data: {time.time() - time_panel:.2f}s")
+    test_data = merge_tests(test_data, hospitalization_data_filtered)
+    test_data = filter_multiple_testing(test_data)
+    print(test_data.columns)
+    daily_test_counts = get_daily_test_counts(test_data)
+    print(f"Time to process test data: {time.time() - time_panel:.2f}s")
 
-    # # print(test_data["result_val"].value_counts())
-    # print("Pathogen counts for test-positive ARI hospitalizations:")
-    # print(test_data[(test_data["result_val"] == "Positive")]["pathogen"].value_counts())
+    # print(test_data["result_val"].value_counts())
+    print("Pathogen counts for test-positive ARI hospitalizations:")
+    print(test_data[(test_data["result_val"] == "Positive")]["pathogen"].value_counts())
 
-    # print(test_data['age'].value_counts())
-    # print(test_data[(test_data["result_val"] == "Positive")]['age'].value_counts())
+    print(test_data["age"].value_counts())
+    print(test_data[(test_data["result_val"] == "Positive")]["age"].value_counts())
 
-    # # find total number of test-positive ARI hospitalizations with any non-covid pathogen, and total number of test-positive hospitalizations with the six focal pathogens
-    # test_positive_non_covid = test_data[(test_data["result_val"] == "Positive") & (test_data["pathogen"] != "SARS-COV-2 (COVID-19)")]
-    # test_positive_focal = test_data[(test_data["result_val"] == "Positive") & (test_data["pathogen"].isin(["INFLUENZA VIRUS B", "INFLUENZA VIRUS A", "RESPIRATORY SYNCYTIAL VIRUS SUBTYPE B", "RESPIRATORY SYNCYTIAL VIRUS SUBTYPE A", "RESPIRATORY SYNCYTIAL VIRUS", "INFLUENZA A VIRUS", "INFLUENZA VIRUS", "INFLUENZA A VIRUS SUBTYPE H1", "INFLUENZA A H1N1 2009", "INFLUENZA A VIRUS SUBTYPE/HEMAGGLUTININ H3", "HUMAN METAPNEUMOVIRUS VIRUS", "ADENOVIRUS", "PARAINFLUENZA VIRUS 3"]))]
-    # print(f"Total test-positive non-COVID ARI hospitalizations: {test_positive_non_covid['StudyID'].nunique()}")
-    # print(f"Total test-positive focal pathogen ARI hospitalizations: {test_positive_focal['StudyID'].nunique()}")
-    # print(f"Focal pathogens as proportion of all non-COVID ARI hospitalizations: {test_positive_focal['StudyID'].nunique() / test_positive_non_covid['StudyID'].nunique():.2%}")
+    # find total number of test-positive ARI hospitalizations with any non-covid pathogen, and total number of test-positive hospitalizations with the six focal pathogens
+    test_positive_non_covid = test_data[
+        (test_data["result_val"] == "Positive")
+        & (test_data["pathogen"] != "SARS-COV-2 (COVID-19)")
+    ]
+    test_positive_focal = test_data[
+        (test_data["result_val"] == "Positive")
+        & (
+            test_data["pathogen"].isin(
+                [
+                    "INFLUENZA VIRUS B",
+                    "INFLUENZA VIRUS A",
+                    "RESPIRATORY SYNCYTIAL VIRUS SUBTYPE B",
+                    "RESPIRATORY SYNCYTIAL VIRUS SUBTYPE A",
+                    "RESPIRATORY SYNCYTIAL VIRUS",
+                    "INFLUENZA A VIRUS",
+                    "INFLUENZA VIRUS",
+                    "INFLUENZA A VIRUS SUBTYPE H1",
+                    "INFLUENZA A H1N1 2009",
+                    "INFLUENZA A VIRUS SUBTYPE/HEMAGGLUTININ H3",
+                    "HUMAN METAPNEUMOVIRUS VIRUS",
+                    "ADENOVIRUS",
+                    "PARAINFLUENZA VIRUS 3",
+                ]
+            )
+        )
+    ]
+    print(
+        f"Total test-positive non-COVID ARI hospitalizations: {test_positive_non_covid['StudyID'].nunique()}"
+    )
+    print(
+        f"Total test-positive focal pathogen ARI hospitalizations: {test_positive_focal['StudyID'].nunique()}"
+    )
+    print(
+        f"Focal pathogens as proportion of all non-COVID ARI hospitalizations: {test_positive_focal['StudyID'].nunique() / test_positive_non_covid['StudyID'].nunique():.2%}"
+    )
 
-    # # load and split the 8-39 age group pop_by_age_group_monthly into 8-17 and 18-39 age groups assuming a (17-8)/(39-8) proportion
-    # pop_by_age_group_month = pd.read_csv('Data/Processed/KPSC_population_by_age_group_monthly.csv', index_col=0, parse_dates=['month_start'])
-    # pop_by_age_group_month['5-17y'] = pop_by_age_group_month['5-7y'] + pop_by_age_group_month['8-39y'] * (18-8) / (40-8)
-    # pop_by_age_group_month['18-39y'] = pop_by_age_group_month['8-39y'] * (40-18) / (40-8)
-    # pop_by_age_group_month = pop_by_age_group_month.drop(columns=['5-7y'])
-    # pop_by_age_group_month = pop_by_age_group_month.drop(columns=['8-39y'])
-    # pop_by_age_group_month = pop_by_age_group_month.reindex(columns=AGE_GROUP_NAMES)
+    # load and split the 8-39 age group pop_by_age_group_monthly into 8-17 and 18-39 age groups assuming a (17-8)/(39-8) proportion
+    pop_by_age_group_month = pd.read_csv(
+        "Data/Processed/KPSC_population_by_age_group_monthly.csv",
+        index_col=0,
+        parse_dates=["month_start"],
+    )
+    pop_by_age_group_month["5-17y"] = pop_by_age_group_month[
+        "5-7y"
+    ] + pop_by_age_group_month["8-39y"] * (18 - 8) / (40 - 8)
+    pop_by_age_group_month["18-39y"] = (
+        pop_by_age_group_month["8-39y"] * (40 - 18) / (40 - 8)
+    )
+    pop_by_age_group_month = pop_by_age_group_month.drop(columns=["5-7y"])
+    pop_by_age_group_month = pop_by_age_group_month.drop(columns=["8-39y"])
+    pop_by_age_group_month = pop_by_age_group_month.reindex(columns=AGE_GROUP_NAMES)
 
-    # # # save daily hospitalization counts and pop by age group month for use in incidence calculation
-    # daily_hospitalization_counts.to_csv(f'Data/Processed/KPSC_ARI_nonCOVID_hospitalizations_by_day_age_group_sac_dedup.csv')
-    # pop_by_age_group_month.to_csv(f'Data/Processed/KPSC_population_by_age_group_monthly_sac.csv')
+    # # save daily hospitalization counts and pop by age group month for use in incidence calculation
+    daily_hospitalization_counts.to_csv(
+        "Data/Processed/KPSC_ARI_nonCOVID_hospitalizations_by_day_age_group_sac_dedup_decov.csv"
+    )
+    # pop_by_age_group_month.to_csv(
+    #     "Data/Processed/KPSC_population_by_age_group_monthly_sac.csv"
+    # )
 
-    # # load counts and pop by age group month from csv files
-    # daily_hospitalization_counts = pd.read_csv(f'Data/Processed/KPSC_ARI_nonCOVID_hospitalizations_by_day_age_group.csv', index_col=0, parse_dates=True)
-    # pop_by_age_group_month = pd.read_csv(f'Data/Processed/KPSC_population_by_age_group_monthly.csv', index_col=0, parse_dates=['month_start'])
-    # # # save daily hospitalization rates by age group for use in incidence calculation
-    # daily_hospitalization_rates = daily_hospitalization_counts.div(pop_by_age_group_month.resample('D').ffill(), axis=1)
-    # daily_hospitalization_rates.to_csv(f'Data/Processed/KPSC_ARI_nonCOVID_hospitalization_rates_by_day_age_group_sac_dedup_salvage.csv')
-    # # # # save daily test counts for use in incidence calculation
-    # daily_test_counts = daily_test_counts.set_index('Hospitalization date')
-    # daily_test_counts.to_csv(f'Data/Processed/KPSC_ARI_hospitalized_pathogen_panel_test_counts_by_hosp_day_pathogen_age_group_sac_dedup_salvage.csv')
+    # load counts and pop by age group month from csv files
+    daily_hospitalization_counts = pd.read_csv(
+        "Data/Processed/KPSC_ARI_nonCOVID_hospitalizations_by_day_age_group_sac_dedup_decov.csv",
+        index_col=0,
+        parse_dates=True,
+    )
+    pop_by_age_group_month = pd.read_csv(
+        "Data/Processed/KPSC_population_by_age_group_monthly_sac.csv",
+        index_col=0,
+        parse_dates=["month_start"],
+    )
+    # # save daily hospitalization rates by age group for use in incidence calculation
+    daily_hospitalization_rates = daily_hospitalization_counts.div(
+        pop_by_age_group_month.resample("D").ffill(), axis=1
+    )
+    daily_hospitalization_rates.to_csv(
+        "Data/Processed/KPSC_ARI_nonCOVID_hospitalization_rates_by_day_age_group_sac_dedup_decov.csv"
+    )
+    # # # save daily test counts for use in incidence calculation
+    daily_test_counts = daily_test_counts.set_index("Hospitalization date")
+    daily_test_counts.to_csv(
+        "Data/Processed/KPSC_ARI_hospitalized_pathogen_panel_test_counts_by_hosp_day_pathogen_age_group_sac_dedup_decov.csv"
+    )
 
-    # NAG = len(AGE_GROUP_NAMES)
-    # hsv_colors = colormaps.hsv(-0.02+np.arange(NAG)/NAG)
-    # hsv_colors[3] = colormaps.hsv((3/NAG)+0.28/NAG)
+    NAG = len(AGE_GROUP_NAMES)
+    hsv_colors = colormaps.hsv(-0.02 + np.arange(NAG) / NAG)
+    hsv_colors[3] = colormaps.hsv((3 / NAG) + 0.28 / NAG)
 
-    # # load daily test counts
-    # daily_test_counts = pd.read_csv(f'Data/Processed/KPSC_ARI_hospitalized_pathogen_panel_test_counts_by_hosp_day_pathogen_age_group_sac_dedup.csv', index_col=0, parse_dates=True)
-    # # for each pathogen, plot proportion positive and total tests over time on the same plot for each age group
-    # pathogens = daily_test_counts['pathogen'].unique()
-    # for pathogen in pathogens:
-    #     fig, ax = plt.subplots(4, 2, figsize=(13.3, 7.5), sharex=True)
-    #     for i, age_group in enumerate(AGE_GROUP_NAMES):
-    #         age_group_data = daily_test_counts[(daily_test_counts['pathogen'] == pathogen) & (daily_test_counts['age_group'] == age_group)]
-    #         age_group_data = age_group_data.sort_index()
-    #         total_tests = age_group_data[age_group_data['result_type'] == 'Total']['count'].resample('MS').sum()
-    #         positive_tests = age_group_data[age_group_data['result_type'] == 'Positive']['count'].resample('MS').sum()
-    #         prop_positive = positive_tests / total_tests.replace(0, np.nan)
-    #         prop_positive = prop_positive.fillna(0)
-    #         ax[i//2, i%2].plot(prop_positive.index, prop_positive.values, color=hsv_colors[i], label='Proportion Positive', linewidth=1.5)
-    #         ax[i//2, i%2].plot(total_tests.index, total_tests.values / total_tests.max(), color='gray', label='Total Tests (scaled)')
-    #         ax[i//2, i%2].set_title(f"{pathogen} - {age_group}")
+    # load daily test counts
+    daily_test_counts = pd.read_csv(
+        "Data/Processed/KPSC_ARI_hospitalized_pathogen_panel_test_counts_by_hosp_day_pathogen_age_group_sac_dedup_decov.csv",
+        index_col=0,
+        parse_dates=True,
+    )
+    # for each pathogen, plot proportion positive and total tests over time on the same plot for each age group
+    pathogens = daily_test_counts["pathogen"].unique()
+    for pathogen in pathogens:
+        fig, ax = plt.subplots(4, 2, figsize=(13.3, 7.5), sharex=True)
+        for i, age_group in enumerate(AGE_GROUP_NAMES):
+            age_group_data = daily_test_counts[
+                (daily_test_counts["pathogen"] == pathogen)
+                & (daily_test_counts["age_group"] == age_group)
+            ]
+            age_group_data = age_group_data.sort_index()
+            total_tests = (
+                age_group_data[age_group_data["result_type"] == "Total"]["count"]
+                .resample("MS")
+                .sum()
+            )
+            positive_tests = (
+                age_group_data[age_group_data["result_type"] == "Positive"]["count"]
+                .resample("MS")
+                .sum()
+            )
+            prop_positive = positive_tests / total_tests.replace(0, np.nan)
+            prop_positive = prop_positive.fillna(0)
+            ax[i // 2, i % 2].plot(
+                prop_positive.index,
+                prop_positive.values,
+                color=hsv_colors[i],
+                label="Proportion Positive",
+                linewidth=1.5,
+            )
+            ax[i // 2, i % 2].plot(
+                total_tests.index,
+                total_tests.values / total_tests.max(),
+                color="gray",
+                label="Total Tests (scaled)",
+            )
+            ax[i // 2, i % 2].set_title(f"{pathogen} - {age_group}")
 
-    #     ax[1, 0].set_ylabel('Proportion Positive / Total Tests (scaled)')
-    #     plt.tight_layout()
-    #     plt.savefig(f"Figures/KPSC_panel_{pathogen}_proportion_positive_and_total_tests_by_age_group_monthly_sac_dedup.png", dpi=300)
+        ax[1, 0].set_ylabel("Proportion Positive / Total Tests (scaled)")
+        plt.tight_layout()
+        plt.savefig(
+            f"Figures/KPSC_panel_{pathogen}_proportion_positive_and_total_tests_by_age_group_monthly_sac_dedup_decov.png",
+            dpi=300,
+        )
 
     # daily_hospitalization_rates = daily_hospitalization_counts.div(pop_by_age_group_month.resample('D').ffill(), axis=1)
     # daily_hospitalization_rates.to_csv(f'Data/Processed/KPSC_ARI_nonCOVID_clinical_rates_by_day_age_group_split.csv')
