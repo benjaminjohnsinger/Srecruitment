@@ -182,10 +182,14 @@ def SIS_likelihood(
                 masked_tests[..., 1], masked_tests[..., 0], masked_expected_positivity
             )
 
+        overdispersion = jnp.asarray(overdispersion, dtype=float)
+
         def betabinom_likelihood():
             # calculate beta-binomial likelihood of observed positives given expected proportion positive and total tests
-            alpha = masked_expected_positivity * (1 / overdispersion - 1)
-            beta = (1 - masked_expected_positivity) * (1 / overdispersion - 1)
+            # lax.cond traces this branch even when overdispersion == 0, so avoid dividing by zero.
+            safe_overdispersion = jnp.where(overdispersion == 0, 0.5, overdispersion)
+            alpha = masked_expected_positivity * (1 / safe_overdispersion - 1)
+            beta = (1 - masked_expected_positivity) * (1 / safe_overdispersion - 1)
             positives = masked_tests[..., 1]
             tests = masked_tests[..., 0]
             log_binomial_coefficient = (
