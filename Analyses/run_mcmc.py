@@ -517,6 +517,30 @@ def load_initial_positions(
     return positions
 
 
+def latin_hypercube_initial_positions(
+    seed, n_walkers, bounds, transform_first_param=False
+):
+    """Draw one walker per Latin hypercube stratum over the physical parameter bounds.
+
+    Positions are returned in sampling space.
+    """
+    from scipy.stats import qmc
+
+    bounds = np.asarray(bounds, dtype=float)
+    if (
+        bounds.ndim != 2
+        or bounds.shape[1] != 2
+        or not np.isfinite(bounds).all()
+        or np.any(bounds[:, 0] >= bounds[:, 1])
+    ):
+        raise ValueError("Each parameter must have finite, increasing bounds.")
+    sampler = qmc.LatinHypercube(d=bounds.shape[0], seed=seed)
+    positions = qmc.scale(sampler.random(n_walkers), bounds[:, 0], bounds[:, 1])
+    if transform_first_param:
+        positions = np.asarray(_transform_first_param(positions))
+    return positions
+
+
 def run_burn_in_for_pathogen(
     key,
     pathogen,
@@ -691,13 +715,11 @@ if __name__ == "__main__":
     run_label = "_betat" if TRANSFORM_FIRST_PARAM else ""
 
     lockdown = "ExponentialODipp25"
-    pathogens = [
-        "Metapneumovirus",
-        "InfluenzaA",
-    ]
-    option2s = ["fixage0maxagep006", "maxagep035"]
+    pathogens = ["InfluenzaB", "Adenovirus", "Parainfluenza3"]
+    option2s = ["maxagep035", "maxagep003", "maxagep004"]
     seeds = [
-        260622,
+        260612,
+        260612,
         260612,
     ]
 
@@ -710,7 +732,14 @@ if __name__ == "__main__":
     parser.add_argument("option1", nargs="?")
     parser.add_argument("option2", nargs="?")
     parser.add_argument("seed", nargs="?", type=int)
+    parser.add_argument(
+        "--lhs-init",
+        action="store_true",
+        help="Initialize walkers from a Latin hypercube sample over all parameter bounds and skip the burn-in stage.",
+    )
     args = parser.parse_args()
+    lhs_init = args.lhs_init
+    lhs_label = "_lhs" if lhs_init else ""
     progress_interval = 1
     if any(
         value is not None
@@ -731,6 +760,10 @@ if __name__ == "__main__":
     if "bb" in option1 and "ximm" in option1:
         parser.error("beta-binomial and cross-immunity targets must be fit separately")
     ramp_label = "_rhoscale" if "bb" in option1 else ""
+    if lhs_init:
+        # No ramp is run, and outputs must not mix with burn-in-initialized chains.
+        ramp_label = ""
+        run_label += lhs_label
 
     # Red-blue moves require at least twice as many walkers as parameters.
     n_params = max(
@@ -742,6 +775,8 @@ if __name__ == "__main__":
 
     os.makedirs("Outputs", exist_ok=True)
     for pathogen, option2, seed in zip(pathogens, option2s, seeds):
+        if lhs_init:
+            break
         key = jax.random.PRNGKey(260605)
         burnin_sample_path = (
             f"Outputs/mcmc_samples_DESnooker_{prefix}{pathogen}_{lockdown}_"
@@ -843,19 +878,49 @@ if __name__ == "__main__":
             f"{option1}_{option2}_{seed}{run_label}{ramp_label}_refined.csv"
         )
 
-        current_samples, current_log_prob, best_sample, completed_chunks = (
-            load_refined_chain_or_burnin(
-                burnin_sample_path,
-                burnin_log_prob_path,
-                refined_sample_path,
-                refined_log_prob_path,
-                n_walkers,
-                chunk_size,
-                thinning_factor,
+        if lhs_init:
+            current_samples, current_log_prob = _load_saved_chain(
+                refined_sample_path, refined_log_prob_path, n_walkers
             )
-        )
+            if current_samples is None:
+                _, bounds = parameters_names_bounds(
+                    pathogen, lockdown, option1, option2, NAG=NAG
+                )
+                initial_pos = latin_hypercube_initial_positions(
+                    seed,
+                    n_walkers,
+                    bounds,
+                    transform_first_param=TRANSFORM_FIRST_PARAM,
+                )
+                current_samples = initial_pos[np.newaxis]
+                current_log_prob = None
+                best_sample = initial_pos[0]
+                completed_chunks = 0
+            else:
+                best_sample = current_samples[
+                    np.unravel_index(
+                        np.argmax(current_log_prob), current_log_prob.shape
+                    )
+                ]
+                completed_chunks = current_samples.shape[0] // (
+                    chunk_size // thinning_factor
+                )
+        else:
+            current_samples, current_log_prob, best_sample, completed_chunks = (
+                load_refined_chain_or_burnin(
+                    burnin_sample_path,
+                    burnin_log_prob_path,
+                    refined_sample_path,
+                    refined_log_prob_path,
+                    n_walkers,
+                    chunk_size,
+                    thinning_factor,
+                )
+            )
 
-        if completed_chunks == 0:
+        if completed_chunks == 0 and lhs_init:
+            print(f"Starting refined chain from Latin hypercube sample for {pathogen}.")
+        elif completed_chunks == 0:
             print(f"Starting refined chain from burn-in for {pathogen}.")
         else:
             print(
@@ -974,7 +1039,7 @@ if __name__ == "__main__":
                 )
             results_dir = f"Data/Processed/results{str(state['seed'])[:6]}"
             os.makedirs(results_dir, exist_ok=True)
-            emcee_results_path = f"{results_dir}/emcee_{prefix}{pathogen}{lockdown}{option1}{state['option2']}{state['seed']}.pickle"
+            emcee_results_path = f"{results_dir}/emcee_{prefix}{pathogen}{lockdown}{option1}{state['option2']}{state['seed']}{lhs_label}.pickle"
             with open(emcee_results_path, "wb") as f:
                 pickle.dump(
                     {
@@ -998,6 +1063,11 @@ if __name__ == "__main__":
                 state["option2"],
                 state["seed"],
                 separate_walkers=False,
+                output_path=(
+                    f"Figures/mcmc_traces_DESnooker_{pathogen}_{lockdown}_{option1}_{state['option2']}_{state['seed']}{lhs_label}all_walkers.png"
+                    if lhs_init
+                    else None
+                ),
             )
 
     print("Closing processing pools...")
