@@ -1948,6 +1948,7 @@ def load_mcmc_chain(
         f"Outputs/mcmc_samples_DESnooker_{p_mid}{base_name}{betat_suffix}{bb_suffix}_refined_nonadaptive.csv",
         f"Outputs/mcmc_samples_DE*ove_{p_mid}{base_name}{betat_suffix}{bb_suffix}_refined.csv",
     ]
+    print(patterns)
     filepath_chain = next((m for p in patterns for m in glob.glob(p)), None)
     if not filepath_chain:
         print(f"Results file not found for {base_name}")

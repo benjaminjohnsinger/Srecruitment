@@ -4839,14 +4839,88 @@ def plot_phase_diagram_distance(
         print(f"Finished plotting phase diagram distances for {pathogen}.")
 
 
+import matplotlib.dates as mdates
+from contact_model import exponential_recovery, piecewise
+
+
+def plot_mobility_stringency_contact(ax):
+    stringency_data = pd.read_csv("Data/Raw/OxCGRT_USA_latest.csv")
+    stringency_data["Date"] = pd.to_datetime(stringency_data["Date"], format="%Y%m%d")
+    stringency = stringency_data.loc[
+        stringency_data["RegionName"] == "California",
+        ["Date", "StringencyIndex_Average"],
+    ].set_index("Date")["StringencyIndex_Average"]
+
+    mobility_data2020 = pd.read_csv(
+        "Data/Raw/Google_mobility_reports/2020_US_Region_Mobility_Report.csv"
+    )
+    mobility_data2021 = pd.read_csv(
+        "Data/Raw/Google_mobility_reports/2021_US_Region_Mobility_Report.csv"
+    )
+    mobility_data2022 = pd.read_csv(
+        "Data/Raw/Google_mobility_reports/2022_US_Region_Mobility_Report.csv"
+    )
+    mobility_data = pd.concat([mobility_data2020, mobility_data2021, mobility_data2022])
+    mobility_data["Date"] = pd.to_datetime(mobility_data["date"], format="%Y-%m-%d")
+    # set index to Date for easier alignment
+    mobility = mobility_data.loc[
+        mobility_data["iso_3166_2_code"] == "US-CA",
+        ["Date", "residential_percent_change_from_baseline"],
+    ].set_index("Date")["residential_percent_change_from_baseline"]
+    # order by date
+    mobility = mobility.sort_index()
+    mobility_smooth = mobility.rolling(window=7, center=True).mean()
+
+    contact_exp = exponential_recovery(
+        np.arange(len(stringency.index)), [0, 80], [100, 38, 62], [0.002]
+    )
+    contact_odip = piecewise(
+        np.arange(len(stringency.index)),
+        [
+            0,
+            date_to_t("2021-12-15") - date_to_t("2020-01-01"),
+            date_to_t("2022-03-01") - date_to_t("2020-01-01"),
+        ],
+        [1, 0.25 + 0.75 * 0.3862, 1],
+    )
+    contact = pd.Series(contact_exp * contact_odip, index=stringency.index)
+
+    # calculate correlation between all three time series
+    correlation_stringency_mobility = stringency.corr(mobility_smooth)
+    correlation_stringency_contact = stringency.corr(contact)
+    correlation_mobility_contact = mobility_smooth.corr(
+        contact.loc[mobility_smooth.index]
+    )
+    print(f"Correlation (Stringency vs Mobility): {correlation_stringency_mobility}")
+    print(
+        f"Correlation (Stringency vs Contact model): {correlation_stringency_contact}"
+    )
+    print(f"Correlation (Mobility vs Contact model): {correlation_mobility_contact}")
+
+    ax.plot(contact.index, contact, label="Contact model", color="hotpink")
+    ax.plot(
+        mobility_smooth.index, 100 - mobility_smooth, label="Mobility", color="black"
+    )
+    ax.plot(stringency.index, 100 - stringency, label="Stringency", color="silver")
+
+    ax.set_ylim(0, 105)
+    ax.set_ylabel("Estimated relative contact (%)")
+    ax.set_xlabel("Date")
+    # x axis labels every half year
+    ax.xaxis.set_major_locator(mdates.MonthLocator(interval=6))
+    ax.xaxis.set_major_formatter(mdates.DateFormatter("%Y-%m"))
+
+    ax.legend()
+
+
 if __name__ == "__main__":
-    plt.rcParams.update({"font.size": 8})
+    plt.rcParams.update({"font.size": 16})
     # text type is palatino
     plt.rcParams["font.family"] = "sans-serif"
     plt.rcParams["font.sans-serif"] = ["Helvetica"]
 
     seed = 260531
-    option1 = "dedupsacbb"
+    option1 = "dedupsac"
     lockdown = "ExponentialODipLinear"
 
     NAG = 7 + ("split" in option1)
@@ -4954,24 +5028,29 @@ if __name__ == "__main__":
         100,
     ]
 
-    # option1 = "dedupsacbb"
-    pruners = [100, 100, 100, 100, 800, 100]
+    fig, ax = plt.subplots(figsize=(8.5, 6))
+    plot_mobility_stringency_contact(ax)
+    plt.savefig("Figures/mobility_stringency_contact.png", dpi=300)
+    plt.close()
 
-    for pathogen, option2, seed, pruner in zip(pathogens, option2s, seeds, pruners):
-        fig, axes = plt.subplots(5, 4, figsize=(8.5, 8.5))
-        plot_mcmc_traces(
-            axes.flatten(),
-            pathogen,
-            lockdown,
-            option1,
-            option2,
-            seed,
-            prune=pruner,
-            betat=True,
-        )
-        plt.savefig(f"Figures/{pathogen}_mcmc_traces_bb.png", dpi=300)
-        plt.tight_layout()
-        plt.close()
+    # # option1 = "dedupsacbb"
+    # pruners = [100, 100, 100, 100, 800, 100]
+
+    # for pathogen, option2, seed, pruner in zip(pathogens, option2s, seeds, pruners):
+    #     fig, axes = plt.subplots(5, 4, figsize=(8.5, 8.5))
+    #     plot_mcmc_traces(
+    #         axes.flatten(),
+    #         pathogen,
+    #         lockdown,
+    #         option1,
+    #         option2,
+    #         seed,
+    #         prune=pruner,
+    #         betat=True,
+    #     )
+    #     plt.savefig(f"Figures/{pathogen}_mcmc_traces_bb.png", dpi=300)
+    #     plt.tight_layout()
+    #     plt.close()
 
     # # ==========================================
     # # Figure 1: Toy Model and FluNet Figure
