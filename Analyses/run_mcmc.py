@@ -10,6 +10,8 @@ import jax
 
 jax.config.update("jax_enable_x64", True)
 import pickle
+import sys
+import time
 from multiprocessing import Pool
 
 import emcee
@@ -286,6 +288,7 @@ def run_emcee(
         disable=progress_interval > 1,
     )
 
+    timing_start = None
     for step, state in enumerate(pbar, start=1):
         # Calculate acceptance fraction by checking which walkers actually moved
         gen_accepted = np.any(state.coords != prev_coords, axis=-1)
@@ -316,6 +319,16 @@ def run_emcee(
             current_gamma *= jnp.sqrt(acc_frac / 0.25)
 
         de_move.gamma0 = current_gamma
+
+        if step == 100:
+            timing_start = time.perf_counter()
+        elif step == 500 and timing_start is not None:
+            elapsed = time.perf_counter() - timing_start
+            tqdm.write(
+                f"{pathogen}: steps 100-500 took {elapsed:.2f} seconds "
+                f"({elapsed / 400:.4f} seconds/step)"
+            )
+            sys.stdout.flush()
 
     return sampler
 
