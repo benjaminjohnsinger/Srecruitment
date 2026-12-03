@@ -695,7 +695,7 @@ def load_refined_chain_or_burnin(
 
 
 if __name__ == "__main__":
-    option1 = "dedupsacbb"
+    option1 = "dedupsac"
     # For no interactions, use option1 = "dedupsac" and burn_in_schedule = [(1.0, 1000)].
     source_option1 = "dedupsac"
     source_n_walkers = 32
@@ -715,11 +715,9 @@ if __name__ == "__main__":
     run_label = "_betat" if TRANSFORM_FIRST_PARAM else ""
 
     lockdown = "ExponentialODipp25"
-    pathogens = ["InfluenzaB", "Adenovirus", "Parainfluenza3"]
-    option2s = ["maxagep035", "maxagep003", "maxagep004"]
+    pathogens = ["Adenovirus"]
+    option2s = ["maxagep003"]
     seeds = [
-        260612,
-        260612,
         260612,
     ]
 
