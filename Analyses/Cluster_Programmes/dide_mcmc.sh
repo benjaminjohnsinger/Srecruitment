@@ -1,7 +1,7 @@
 . /Users/bjsinger/Documents/Srecruitment/.venv/bin/activate
-hipercow task create --cores 32 --exclusive -- hipercow/py/env/default/contents/venv-windows/Scripts/python.exe Analyses/run_mcmc.py RSV dedupsac maxagep028 260612 --lhs-init
-hipercow task create --cores 32 --exclusive -- hipercow/py/env/default/contents/venv-windows/Scripts/python.exe Analyses/run_mcmc.py Metapneumovirus dedupsac fixage0maxagep006 260622 --lhs-init
-hipercow task create --cores 32 --exclusive -- hipercow/py/env/default/contents/venv-windows/Scripts/python.exe Analyses/run_mcmc.py Parainfluenza3 dedupsac maxagep004 260612 --lhs-init
-hipercow task create --cores 32 --exclusive -- hipercow/py/env/default/contents/venv-windows/Scripts/python.exe Analyses/run_mcmc.py Adenovirus dedupsac maxagep003 260612 --lhs-init
-hipercow task create --cores 32 --exclusive -- hipercow/py/env/default/contents/venv-windows/Scripts/python.exe Analyses/run_mcmc.py InfluenzaA dedupsac maxagep035 260612 --lhs-init
-hipercow task create --cores 32 --exclusive -- hipercow/py/env/default/contents/venv-windows/Scripts/python.exe Analyses/run_mcmc.py InfluenzaB dedupsac maxagep035 260612 --lhs-init
+hipercow task create --cores 32 --exclusive -- hipercow/py/env/default/contents/venv-windows/Scripts/python.exe Analyses/run_mcmc.py RSV dedupsac maxagep028 260612 --lhs-init #e1429472650ae63215e282b988d3c43e
+hipercow task create --cores 32 --exclusive -- hipercow/py/env/default/contents/venv-windows/Scripts/python.exe Analyses/run_mcmc.py Metapneumovirus dedupsac fixage0maxagep006 260622 --lhs-init #82521d12716970fea80bcdde2dfcd729
+hipercow task create --cores 32 --exclusive -- hipercow/py/env/default/contents/venv-windows/Scripts/python.exe Analyses/run_mcmc.py Parainfluenza3 dedupsac maxagep004 260612 --lhs-init #163b6e45823fdb13b3eb53e13249d6b9
+hipercow task create --cores 32 --exclusive -- hipercow/py/env/default/contents/venv-windows/Scripts/python.exe Analyses/run_mcmc.py Adenovirus dedupsac maxagep003 260612 --lhs-init #8122d6397f3e97355bd58ae523e027ba
+hipercow task create --cores 32 --exclusive -- hipercow/py/env/default/contents/venv-windows/Scripts/python.exe Analyses/run_mcmc.py InfluenzaA dedupsac maxagep035 260612 --lhs-init #6e3f2109ec7211e0a33df475260f38bc
+hipercow task create --cores 32 --exclusive -- hipercow/py/env/default/contents/venv-windows/Scripts/python.exe Analyses/run_mcmc.py InfluenzaB dedupsac maxagep035 260612 --lhs-init #370760ef47e451162862978f728b3ac3
