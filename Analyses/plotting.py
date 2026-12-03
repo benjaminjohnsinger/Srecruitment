@@ -42,6 +42,19 @@ hsv_colors[3] = colormaps.hsv((3 / 7) + 0.095)
 # '#ff0000', '#ffb700', '#6cff00', '#00ffc0', '#00bbff', '#1900ff', '#f300ff'
 
 
+def _draw_test_positives(n_tests, p, overdispersion):
+    if not 0 <= overdispersion < 1:
+        raise ValueError("overdispersion must be in [0, 1).")
+    if overdispersion > 0:
+        p = p.copy()
+        interior = (p > 0) & (p < 1)
+        concentration = 1 / overdispersion - 1
+        p[interior] = np.random.beta(
+            p[interior] * concentration, (1 - p[interior]) * concentration
+        )
+    return np.random.binomial(n_tests, p)
+
+
 def lockdown_incidence_plot(
     ax,
     state0,
@@ -71,6 +84,7 @@ def lockdown_incidence_plot(
     daily_hospitalization_rates=None,
     aggregation=None,
     uncertainty="confidence",
+    overdispersion=0,
 ):
     if solution is None:
         term = ODETerm(deltas)
@@ -203,7 +217,7 @@ def lockdown_incidence_plot(
                 )
             mx = 1.1 * np.max(np.array(obs[start_index:end_index]))
 
-    # Plot 95% CI or drawn trajectory from binomial distribution if test_data provided
+    # Plot 95% binomial CI or a drawn trajectory if test_data is provided.
     if test_data is not None:
         if by_age and selected_age_idx is not None:
             pop_size_by_age = calculate_population_size(values, NAG=NAG)
@@ -261,7 +275,7 @@ def lockdown_incidence_plot(
                 p = np.clip(expected_prop, 0, 1)
                 p = np.nan_to_num(p, nan=0.0)
                 n_int = np.maximum(n_tests.astype(int), 0)
-                draw_k = np.random.binomial(n_int, p)
+                draw_k = _draw_test_positives(n_int, p, overdispersion)
                 denom = n_tests * pop_size_col
                 with np.errstate(divide="ignore", invalid="ignore"):
                     drawn_path = np.where(
@@ -376,7 +390,7 @@ def lockdown_incidence_plot(
             if uncertainty == "draw":
                 p = np.clip(expected_prop, 0, 1)
                 n_int = np.maximum(n_tests.astype(int), 0)
-                draw_k = np.random.binomial(n_int, p)
+                draw_k = _draw_test_positives(n_int, p, overdispersion)
                 denom = n_tests * pop_size_agg
                 with np.errstate(divide="ignore", invalid="ignore"):
                     drawn_path = np.where(
@@ -3090,6 +3104,9 @@ def plot_fits(axes, n_samples=100, save_data=False, load_data=False, colors=None
                     daily_hospitalization_rates=daily_hospitalization_rates,
                     aggregation=aggregation,
                     uncertainty="draw",
+                    overdispersion=random_samples[sample_i, -1]
+                    if "bb" in option1
+                    else 0,
                     color=cs[age_group_idx],
                     factor=factor * agg_factor,
                     label="Simulation",
@@ -3168,12 +3185,19 @@ def plot_fits(axes, n_samples=100, save_data=False, load_data=False, colors=None
         print("\n", end="")
 
 
-def plot_fits_and_sus(axes, n_samples=100, title_font_size=8, tick_font_size=8):
+def plot_fits_and_sus(
+    axes, n_samples=100, title_font_size=8, tick_font_size=8, betat=False, lhs=False
+):
     aggregation = "MS"
     agg_factor = 30.44
     factor = 100000
     for pathogen_idx in range(len(pathogens)):
-        ax = axes.flatten()[pathogen_idx]
+        if axes.ndim > 1:
+            ax = axes.flatten()[pathogen_idx]
+        elif axes.ndim == 1:
+            ax = axes[pathogen_idx]
+        else:
+            ax = axes
         pathogen, option2, seed = (
             pathogens[pathogen_idx],
             option2s[pathogen_idx],
@@ -3211,6 +3235,8 @@ def plot_fits_and_sus(axes, n_samples=100, title_font_size=8, tick_font_size=8):
             just_chain=True,
             prune=pruners[pathogen_idx],
             prefix="",
+            betat=betat,
+            lhs=lhs,
         )
         np.random.seed(260604)
         # choose n_samples random rows from chain
@@ -3249,11 +3275,12 @@ def plot_fits_and_sus(axes, n_samples=100, title_font_size=8, tick_font_size=8):
                 daily_hospitalization_rates=daily_hospitalization_rates,
                 aggregation=aggregation,
                 uncertainty="draw",
+                overdispersion=random_samples[sample_i, -1] if "bb" in option1 else 0,
                 color=colors[pathogen_idx],
                 factor=factor * agg_factor,
                 label="Simulation",
                 linewidth=0.5,
-                alpha=0.01,
+                alpha=(4 / 3) / (1 + (1 / 3) * n_samples),
             )
             maxis[sample_i] = smaxi
         maxi = np.percentile(maxis, 95)
@@ -5027,10 +5054,13 @@ if __name__ == "__main__":
         100,
         100,
     ]
+    walkers = [32, 32, 32, 32, 32, 32]
 
-    fig, ax = plt.subplots(figsize=(8.5, 6))
-    plot_mobility_stringency_contact(ax)
-    plt.savefig("Figures/mobility_stringency_contact.png", dpi=300)
+    pruners = [200] * 6
+    fig, axes_A = plt.subplots(2, 3, figsize=(8.5, 6))
+    plot_fits_and_sus(axes_A, 10, betat=True, lhs=True)
+    plt.tight_layout()
+    plt.savefig("Figures/lhs_fits_and_sus.png", dpi=300)
     plt.close()
 
     # # option1 = "dedupsacbb"

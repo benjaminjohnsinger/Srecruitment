@@ -30,6 +30,8 @@ seaborn==0.13.2
 # data_processing.py imports SAS7BDAT and uses pandas.read_excel on .xlsx.
 openpyxl==3.1.5
 sas7bdat==2.2.3
+# Streaming SAS reads for the hospitalized-panel co-detection analysis.
+pyreadstat==1.2.8
 
 # Dependency usage audit (2026-10-16), relative to the previous requirements:
 # Added missing runtime requirements:

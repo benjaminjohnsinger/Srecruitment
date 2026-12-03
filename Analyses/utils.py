@@ -1938,15 +1938,17 @@ def load_mcmc_chain(
     prune=0,
     just_chain=False,
     betat=False,
+    lhs=False,
 ):
     base_name = f"{pathogen}_{lockdown}_{option1}_{option2}_{seed}"
     p_mid = prefix if prefix else "*"
     betat_suffix = "_betat" if betat else ""
     bb_suffix = "_rhoscale" if ("bb" in option1) else ""
+    lhs_suffix = "_lhs" if lhs else ""
     patterns = [
-        f"Outputs/mcmc_samples_DESnooker_{p_mid}{base_name}{betat_suffix}{bb_suffix}_refined.csv",
-        f"Outputs/mcmc_samples_DESnooker_{p_mid}{base_name}{betat_suffix}{bb_suffix}_refined_nonadaptive.csv",
-        f"Outputs/mcmc_samples_DE*ove_{p_mid}{base_name}{betat_suffix}{bb_suffix}_refined.csv",
+        f"Outputs/mcmc_samples_DESnooker_{p_mid}{base_name}{betat_suffix}{bb_suffix}{lhs_suffix}_refined.csv",
+        f"Outputs/mcmc_samples_DESnooker_{p_mid}{base_name}{betat_suffix}{bb_suffix}{lhs_suffix}_refined_nonadaptive.csv",
+        f"Outputs/mcmc_samples_DE*ove_{p_mid}{base_name}{betat_suffix}{bb_suffix}{lhs_suffix}_refined.csv",
     ]
     print(patterns)
     filepath_chain = next((m for p in patterns for m in glob.glob(p)), None)
