@@ -1,4 +1,4 @@
-. /Users/bjsinger/Documents/Srecruitment/.venv/bin/activate
+. /Users/bjs17/Documents/Srecruitment/.venv/bin/activate
 hipercow task create --cores 32 --exclusive -- hipercow/py/env/default/contents/venv-windows/Scripts/python.exe Analyses/run_mcmc.py RSV dedupsacbbmty maxagep028 260612 --source-option1 dedupsacbb --source-sample-path Outputs/mcmc_samples_DESnooker_RSV_ExponentialODipp25_dedupsacbb_maxagep028_260612_betat_rhoscale_refined.csv
 hipercow task create --cores 32 --exclusive -- hipercow/py/env/default/contents/venv-windows/Scripts/python.exe Analyses/run_mcmc.py Metapneumovirus dedupsacbbmty fixage0maxagep006 260622 --source-option1 dedupsacbb --source-sample-path Outputs/mcmc_samples_DESnooker_Metapneumovirus_ExponentialODipp25_dedupsacbb_fixage0maxagep006_260622_betat_rhoscale_refined.csv
 hipercow task create --cores 32 --exclusive -- hipercow/py/env/default/contents/venv-windows/Scripts/python.exe Analyses/run_mcmc.py Parainfluenza3 dedupsacbbmty maxagep004 260612 --source-option1 dedupsacbb --source-sample-path Outputs/mcmc_samples_DESnooker_Parainfluenza3_ExponentialODipp25_dedupsacbb_maxagep004_260612_betat_rhoscale_refined.csv
