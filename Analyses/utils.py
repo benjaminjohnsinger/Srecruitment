@@ -762,7 +762,9 @@ def x_to_params(
                     + ["", "_mod"]["cmod" in option2]
                     + ["", "_split"][NAG > 7]
                     + ["", "_sac"]["sac" in option1]
-                    + "_contact_all_US_Census.csv",
+                    + "_contact_all_"
+                    + ["US_Census", "Mistry"]["mty" in option1]
+                    + ".csv",
                     delimiter=",",
                     header=None,
                 ).values
