@@ -1975,10 +1975,22 @@ def load_mcmc_chain(
     betat_suffix = "_betat" if betat else ""
     bb_suffix = "_rhoscale" if ("bb" in option1) else ""
     lhs_suffix = "_lhs" if lhs else ""
+    legacy_suffix = betat_suffix + bb_suffix + lhs_suffix
+    if "mty" in option1:
+        suffixes = [
+            betat_suffix + lhs_suffix + "_mtyscale" + ("" if lhs else bb_suffix),
+            legacy_suffix,
+        ]
+    else:
+        suffixes = [legacy_suffix]
     patterns = [
-        f"Outputs/mcmc_samples_DESnooker_{p_mid}{base_name}{betat_suffix}{bb_suffix}{lhs_suffix}_refined.csv",
-        f"Outputs/mcmc_samples_DESnooker_{p_mid}{base_name}{betat_suffix}{bb_suffix}{lhs_suffix}_refined_nonadaptive.csv",
-        f"Outputs/mcmc_samples_DE*ove_{p_mid}{base_name}{betat_suffix}{bb_suffix}{lhs_suffix}_refined.csv",
+        pattern
+        for suffix in suffixes
+        for pattern in (
+            f"Outputs/mcmc_samples_DESnooker_{p_mid}{base_name}{suffix}_refined.csv",
+            f"Outputs/mcmc_samples_DESnooker_{p_mid}{base_name}{suffix}_refined_nonadaptive.csv",
+            f"Outputs/mcmc_samples_DE*ove_{p_mid}{base_name}{suffix}_refined.csv",
+        )
     ]
     print(patterns)
     filepath_chain = next((m for p in patterns for m in glob.glob(p)), None)

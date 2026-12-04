@@ -10,6 +10,7 @@ import jax
 
 jax.config.update("jax_enable_x64", True)
 import pickle
+import re
 import sys
 import time
 from multiprocessing import Pool
@@ -25,6 +26,67 @@ from utils import load_optimization_results, parameters_names_bounds
 # --- ADD THESE GLOBALS FOR MULTIPROCESSING WORKERS ---
 _worker_log_posterior = None
 CENSUS_AGE_POP = None
+
+
+def _fade_in_option(option1, source_option1):
+    """Identify the one newly enabled feature supported by staged burn-in."""
+
+    def features(options):
+        interactions = re.findall(r"ximm.{3}", options)
+        if options.count("ximm") != len(interactions) or len(interactions) > 1:
+            raise ValueError("Expected at most one ximm option followed by a virus code.")
+        return {
+            *interactions,
+            *[marker for marker in ("bb", "mty") if marker in options],
+        }
+
+    source = features(source_option1)
+    target = features(option1)
+    if source - target:
+        raise ValueError(
+            f"Target cannot remove or change fade-in options: {sorted(source - target)}"
+        )
+    added = target - source
+    if len(added) > 1:
+        raise ValueError(f"Only one new fade-in option is allowed: {sorted(added)}")
+    if not added:
+        if option1 != source_option1:
+            raise ValueError(
+                "Source and target options differ outside a supported fade-in option."
+            )
+        return None
+    option = added.pop()
+    if option1.replace(option, "", 1) != source_option1:
+        raise ValueError(
+            "Source and target options differ outside the new fade-in option."
+        )
+    return "ximm" if option.startswith("ximm") else option
+
+
+def _mcmc_demographics(option1, option2, NAG, census_age_pop, mty_scale):
+    """Return the paired population and contact matrix at the Mistry scale."""
+    if not np.isfinite(mty_scale) or not 0 <= mty_scale <= 1:
+        raise ValueError("mty_scale must be finite and within [0, 1].")
+    if "mty" not in option1:
+        return census_age_pop, None
+    if "sac" not in option1 or "months" in option1 or "split" in option1 or NAG != 7:
+        raise ValueError("Mistry MCMC demographics require the seven-group sac model.")
+
+    from Parameters.census_population import MISTRY_AGE_POP_sac
+
+    census_age_pop = jnp.asarray(census_age_pop)
+    if census_age_pop.shape != (NAG,):
+        raise ValueError("Census population must have shape (NAG,).")
+    matrix_prefix = "Data/Processed/contact_matrices/KP"
+    matrix_prefix += "_mod" if "cmod" in option2 else ""
+    matrix_prefix += "_sac_contact_all_"
+    prem = jnp.asarray(np.loadtxt(matrix_prefix + "US_Census.csv", delimiter=","))
+    mistry = jnp.asarray(np.loadtxt(matrix_prefix + "Mistry.csv", delimiter=","))
+    if prem.shape != (NAG, NAG) or mistry.shape != (NAG, NAG):
+        raise ValueError("Contact matrices must have shape (NAG, NAG).")
+    population = (1 - mty_scale) * census_age_pop + mty_scale * MISTRY_AGE_POP_sac
+    contact = (1 - mty_scale) * prem + mty_scale * mistry
+    return population, contact
 
 
 def _beta_to_transformed(beta):
@@ -59,6 +121,7 @@ def _init_worker(
     transform_first_param=False,
     coupling_scale=1.0,
     rho_scale=1.0,
+    mty_scale=1.0,
 ):
     """This runs once on each worker process when the Pool starts up."""
     global _worker_log_posterior, CENSUS_AGE_POP
@@ -73,6 +136,7 @@ def _init_worker(
         transform_first_param=transform_first_param,
         coupling_scale=coupling_scale,
         rho_scale=rho_scale,
+        mty_scale=mty_scale,
     )
 
 
@@ -93,8 +157,12 @@ def get_emcee_model(
     transform_first_param=False,
     coupling_scale=1.0,
     rho_scale=1.0,
+    mty_scale=1.0,
 ):
     _, bounds = parameters_names_bounds(pathogen, lockdown, option1, option2, NAG=NAG)
+    population, contact_matrix = _mcmc_demographics(
+        option1, option2, NAG, CENSUS_AGE_POP, mty_scale
+    )
     likelihood, _ = get_likelihood(
         pathogen,
         lockdown,
@@ -103,9 +171,10 @@ def get_emcee_model(
         1e-9,
         normalize=False,
         NAG=NAG,
-        CENSUS_AGE_POP=CENSUS_AGE_POP,
+        CENSUS_AGE_POP=population,
         coupling_scale=coupling_scale,
         rho_scale=rho_scale,
+        contact_matrix=contact_matrix,
     )
     # calculate priors based on bounds
     lower_bounds = jnp.asarray(bounds[:, 0])
@@ -547,19 +616,26 @@ def run_burn_in_for_pathogen(
     progress_interval=1,
     trace_dir=None,
     param_names=None,
+    source_option1=None,
 ):
-    """Ramp cross-immunity or beta-binomial overdispersion, then return the final stage.
+    """Ramp one newly enabled feature, then return the final stage.
 
     Intermediate samples are not saved, but each stage can be plotted to
     trace_dir. An interrupted ramp restarts from the source calibration.
     """
-    has_bb = "bb" in option1
-    has_ximm = "ximm" in option1
-    if has_bb and has_ximm:
+    if "bb" in option1 and "ximm" in option1:
         raise ValueError(
             "Beta-binomial and cross-immunity targets must be fit separately."
         )
-    scale_name = "rho_scale" if has_bb else "coupling_scale"
+    if source_option1 is None:
+        raise ValueError("source_option1 is required to select the fade-in option.")
+    fade_option = _fade_in_option(option1, source_option1)
+    scale_name = {
+        "bb": "rho_scale",
+        "ximm": "coupling_scale",
+        "mty": "mty_scale",
+        None: "scale",
+    }[fade_option]
     if not burn_in_schedule or burn_in_schedule[-1][0] != 1.0:
         raise ValueError(f"Burn-in must finish at {scale_name}=1.")
     previous_scale = -1.0
@@ -602,8 +678,9 @@ def run_burn_in_for_pathogen(
                 NAG,
                 census_age_pop,
                 transform_first_param,
-                scale if has_ximm else 1.0,
-                scale if has_bb else 1.0,
+                scale if fade_option == "ximm" else 1.0,
+                scale if fade_option == "bb" else 1.0,
+                scale if fade_option == "mty" else 1.0,
             ),
         ) as pool:
             sampler = run_emcee(
@@ -694,11 +771,16 @@ if __name__ == "__main__":
     from Parameters.census_population import CENSUS_AGE_POP_sac as CENSUS_AGE_POP
 
     burn_in_schedule = [
-        (0.00, 500),
-        (0.05, 500),
         (0.10, 500),
+        (0.20, 500),
+        (0.30, 500),
+        (0.40, 500),
         (0.50, 500),
-        (1.00, 1000),
+        (0.60, 500),
+        (0.70, 500),
+        (0.80, 500),
+        (0.90, 500),
+        (1.00, 500),
     ]
     TRANSFORM_FIRST_PARAM = True
     run_label = "_betat" if TRANSFORM_FIRST_PARAM else ""
@@ -713,18 +795,44 @@ if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser(
-        description="Continue calibration with staged cross-immunity or beta-binomial burn-in, then refine at full strength. Defaults to RSV; positional arguments select pathogen, option1, option2, and source seed."
+        description="Continue calibration with staged cross-immunity, beta-binomial, or Mistry demographic burn-in, then refine at full strength."
     )
     parser.add_argument("pathogen", nargs="?")
     parser.add_argument("option1", nargs="?")
     parser.add_argument("option2", nargs="?")
     parser.add_argument("seed", nargs="?", type=int)
     parser.add_argument(
+        "--source-option1",
+        default=source_option1,
+        help="Option string for the source calibration (default: dedupsac).",
+    )
+    parser.add_argument(
+        "--source-sample-path",
+        help="Path to the source refined chain; defaults to the legacy emcee filename.",
+    )
+    parser.add_argument(
+        "--source-n-walkers",
+        type=int,
+        default=source_n_walkers,
+        help="Number of walkers in the source chain (default: 32).",
+    )
+    parser.add_argument(
+        "--source-untransformed",
+        action="store_true",
+        help="The source chain stores beta in physical rather than transformed space.",
+    )
+    parser.add_argument(
         "--lhs-init",
         action="store_true",
         help="Initialize walkers from a Latin hypercube sample over all parameter bounds and skip the burn-in stage.",
     )
     args = parser.parse_args()
+    source_option1 = args.source_option1
+    source_n_walkers = args.source_n_walkers
+    if args.source_untransformed:
+        source_transform_first_param = False
+    if source_n_walkers <= 0:
+        parser.error("--source-n-walkers must be positive")
     lhs_init = args.lhs_init
     lhs_label = "_lhs" if lhs_init else ""
     progress_interval = 1
@@ -746,11 +854,23 @@ if __name__ == "__main__":
         progress_interval = 100
     if "bb" in option1 and "ximm" in option1:
         parser.error("beta-binomial and cross-immunity targets must be fit separately")
-    ramp_label = "_rhoscale" if "bb" in option1 else ""
+    fade_option = None
+    if not lhs_init:
+        try:
+            fade_option = _fade_in_option(option1, source_option1)
+        except ValueError as exc:
+            parser.error(str(exc))
+    ramp_label = ("_mtyscale" if "mty" in option1 else "") + (
+        "_rhoscale" if "bb" in option1 else ""
+    )
     if lhs_init:
         # No ramp is run, and outputs must not mix with burn-in-initialized chains.
-        ramp_label = ""
+        ramp_label = "_mtyscale" if "mty" in option1 else ""
         run_label += lhs_label
+
+    if "mty" in option1:
+        for option2 in option2s:
+            _mcmc_demographics(option1, option2, NAG, CENSUS_AGE_POP, 1.0)
 
     # Red-blue moves require at least twice as many walkers as parameters.
     n_params = max(
@@ -779,7 +899,11 @@ if __name__ == "__main__":
                 f"Found existing burn-in files for {pathogen}. Skipping burn-in and moving to refinement."
             )
             continue
-        source_sample_path = f"Outputs/mcmc_samples_DESnooker_emcee{pathogen}_{lockdown}_{source_option1}_{option2}_{seed}{'_betat' if source_transform_first_param else ''}_refined.csv"
+        source_sample_path = args.source_sample_path or (
+            f"Outputs/mcmc_samples_DESnooker_emcee{pathogen}_{lockdown}_"
+            f"{source_option1}_{option2}_{seed}"
+            f"{'_betat' if source_transform_first_param else ''}_refined.csv"
+        )
         source_param_names, _ = parameters_names_bounds(
             pathogen, lockdown, source_option1, option2, NAG=NAG
         )
@@ -822,6 +946,7 @@ if __name__ == "__main__":
             progress_interval=progress_interval,
             trace_dir=burnin_trace_dir,
             param_names=trace_param_names,
+            source_option1=source_option1,
         )
         acceptance_fraction = np.mean(burnin_sampler.acceptance_fraction)
         print(f"Acceptance fraction: {acceptance_fraction:.4f}")

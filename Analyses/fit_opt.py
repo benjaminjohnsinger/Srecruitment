@@ -48,6 +48,7 @@ def get_likelihood(
     birth_rate_multiplier=1.0,
     coupling_scale=1.0,
     rho_scale=1.0,
+    contact_matrix=None,
 ):
     if not np.isfinite(coupling_scale) or not 0 <= coupling_scale <= 1:
         raise ValueError("coupling_scale must be finite and within [0, 1].")
@@ -101,7 +102,11 @@ def get_likelihood(
         from Parameters.census_population import AGING_RATE_split as AGING_RATE
     else:
         from Parameters.census_population import AGING_RATE
-    if "months" in option1:
+    if contact_matrix is not None:
+        CONTACT_MATRIX = jnp.asarray(contact_matrix)
+        if CONTACT_MATRIX.shape != (NAG, NAG):
+            raise ValueError("contact_matrix must have shape (NAG, NAG).")
+    elif "months" in option1:
         CONTACT_MATRIX = jnp.asarray(
             pd.read_csv(
                 "Data/Processed/contact_matrices/MONTHS_contact_all_US_Census.csv",
