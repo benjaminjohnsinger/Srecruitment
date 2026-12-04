@@ -3,6 +3,7 @@
 ## BJS August 2024
 
 import jax
+from dataclasses import replace
 jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import jax.scipy as jsp
@@ -68,9 +69,8 @@ colors = colormaps.viridis(np.linspace(0, 0.9, 3))
 for i, ximm_param in enumerate([0, 1e-6, 2e-6]):
     print(ximm_param)
     ximm_x = np.append(calibrated_x, ximm_param)
-    params = list(x_to_params(ximm_x, pathogen, "ExponentialODipp25", "dedupsacximmmpv", "maxagep028"))
-    params[4] += ximm_param*10
-    params = tuple(params)
+    params = x_to_params(ximm_x, pathogen, "ExponentialODipp25", "dedupsacximmmpv", "maxagep028")
+    params = replace(params, beta=params.beta + ximm_param*10)
     _, _, _, p_time_to_obs, _ = pathogen_parameters(pathogen, import_multiplier=1e-9, incidence_data=False, hosp=True, NAG=NAG, dedup=True)
     from likelihood import run_simulation
     solution = run_simulation(params, STATE0, int(POINTS[-1]), POINTS, NAG=NAG)

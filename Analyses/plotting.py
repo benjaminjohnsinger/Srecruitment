@@ -91,7 +91,6 @@ def lockdown_incidence_plot(
         solver = Dopri5()
         saveat = SaveAt(ts=points)
         step_controller = PIDController(rtol=1e-5, atol=1e-5)
-        params_sim = params + (NAG,)
         solution = diffeqsolve(
             term,
             solver,
@@ -101,7 +100,7 @@ def lockdown_incidence_plot(
             stepsize_controller=step_controller,
             saveat=saveat,
             y0=state0.flatten(),
-            args=params_sim,
+            args=params,
             max_steps=None,
         )
 
@@ -473,7 +472,7 @@ def plot_rsv_exponential_lockdown_median(
         end_date="2023-12-31",
         return_contact=True,
     )
-    dates = pd.to_datetime([t_to_date(t) for t in np.asarray(model_params[0])])
+    dates = pd.to_datetime([t_to_date(t) for t in np.asarray(model_params.full_points)])
 
     figure, axis = plt.subplots(figsize=(8, 3.5), layout="constrained")
     axis.plot(dates, np.asarray(contact_multiplier), color="black")
@@ -627,20 +626,19 @@ def lockdown_susceptibility_plot(
 ):
     N_S = 3
     if solution is None:
-        params = params + (NAG,)
         term = ODETerm(deltas)
         solver = Dopri5()
-        saveat = SaveAt(ts=POINTS)
+        saveat = SaveAt(ts=points)
         step_controller = PIDController(rtol=1e-5, atol=1e-5)
         solution = diffeqsolve(
             term,
             solver,
             t0=0,
-            t1=int(POINTS[-1]),
+            t1=int(points[-1]),
             dt0=None,
             stepsize_controller=step_controller,
             saveat=saveat,
-            y0=STATE0.flatten(),
+            y0=state0.flatten(),
             args=params,
             max_steps=None,
         )
@@ -1465,23 +1463,23 @@ def calculate_infection_matrices_from_solution(
     shaped_values = values[1:, :].reshape((1 + 2 * N_S, NAG, -1))
     infectious = shaped_values[1 : 2 * N_S : 2, :, :]
     susceptible = shaped_values[0 : 2 * N_S : 2, :, :]
-    all_infectious = (params[7][:, :, None] * infectious).sum(axis=0)
+    all_infectious = (params.i_rel[:, :, None] * infectious).sum(axis=0)
     population_size = calculate_population_size(values, NAG=NAG)
     foi_matrix = (
-        params[4]
-        * params[3][:, :, None]
+        params.beta
+        * params.contact_matrix[:, :, None]
         * all_infectious[None, :, :]
         / jnp.sum(population_size, axis=1)[None, None, :]
     )
     infections_matrix = (
-        params[6][:, None, None, None]
+        params.s_rel[:, None, None, None]
         * foi_matrix[None, :, :, :]
         * susceptible[:, :, None, :]
     )
     hospital_infections_matrix = (
         infections_matrix
-        * params[8][:, None, None, None]
-        * params[9][None, :, None, None]
+        * params.p_obs[:, None, None, None]
+        * params.obs_age[None, :, None, None]
     )
     age_hospital_matrix = hospital_infections_matrix.sum(axis=0)[:1553].mean(axis=-1)
     age_infections_matrix = infections_matrix.sum(axis=0)[:1553].mean(axis=-1)
@@ -3681,7 +3679,7 @@ def plot_r0_vs_population_immunity(
         shaped_solution = solution.ys.T[1:, :].reshape((2 * N_S + 1, NAG, -1))
         susceptible = shaped_solution[0 : 2 * N_S : 2, :, :]
 
-        S_REL = params[6]
+        S_REL = params.s_rel
         # avg_srel = jnp.sum(S_REL[:, None, None] * susceptible)/jnp.sum(susceptible)
         avg_srel = jnp.sum(S_REL[:, None, None] * susceptible, axis=(0, 1)) / jnp.sum(
             pop_size_by_age, axis=1
@@ -4152,19 +4150,19 @@ def plot_immunity_cascade(axes, n_samples=100, save_data=False, kpsc_incidence=T
             shaped_solution = solution.ys.T[1:, :].reshape((2 * N_S + 1, NAG, -1))
             susceptible = shaped_solution[0 : 2 * N_S : 2, :, :]
 
-            D_REL = params[8]
+            D_REL = params.p_obs
             avg_drel = jnp.sum(D_REL[:, None, None] * susceptible, axis=0) / jnp.sum(
                 susceptible, axis=0
             )
             avg_pre2020_drel = jnp.mean(avg_drel[:, POINTS < t_key], axis=1)
 
-            S_REL = params[6]
+            S_REL = params.s_rel
             avg_srel = jnp.sum(S_REL[:, None, None] * susceptible, axis=0) / jnp.sum(
                 susceptible, axis=0
             )
             avg_pre2020_srel = jnp.mean(avg_srel[:, POINTS < t_key], axis=1)
 
-            OBS_AGE = params[9]
+            OBS_AGE = params.obs_age
             scaled_obs_age = OBS_AGE / jnp.max(OBS_AGE)
 
             multiplier_stack = jnp.stack(
@@ -4522,13 +4520,13 @@ def plot_phase_diagram(
         infecteds = jnp.sum(values[1 : 2 * N_S : 2, age_group_idx, :], axis=0) / age_pop
         susceptible = values[0 : 2 * N_S : 2, age_group_idx, :]
         effective_susceptible = (
-            jnp.sum(susceptible * params[6][:, None], axis=0) / age_pop
+            jnp.sum(susceptible * params.s_rel[:, None], axis=0) / age_pop
         )
         mult_s, mult_i = 1e2, 1e2
     elif proportion:
         infecteds = jnp.sum(values[1 : 2 * N_S : 2, :, :], axis=(0, 1))
         susceptible = jnp.sum(values[0 : 2 * N_S : 2, :, :], axis=1)
-        effective_susceptible = jnp.sum(susceptible * params[6][:, None], axis=0)
+        effective_susceptible = jnp.sum(susceptible * params.s_rel[:, None], axis=0)
         total_population = jnp.sum(susceptible, axis=0) + infecteds
         infecteds /= total_population
         infecteds = jnp.log(infecteds)
@@ -4537,7 +4535,7 @@ def plot_phase_diagram(
     else:
         infecteds = jnp.sum(values[1 : 2 * N_S : 2, :, :], axis=(0, 1))
         susceptible = jnp.sum(values[0 : 2 * N_S : 2, :, :], axis=1)
-        effective_susceptible = jnp.sum(susceptible * params[6][:, None], axis=0)
+        effective_susceptible = jnp.sum(susceptible * params.s_rel[:, None], axis=0)
         mult_s, mult_i = 1e-6, 1e-3
     if ax is not None:
         ax.plot(

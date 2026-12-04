@@ -3,6 +3,7 @@
 import pickle
 import re
 import sys
+from dataclasses import dataclass, fields
 
 import contact_model as cm
 import jax
@@ -14,6 +15,51 @@ import pandas as pd
 class FakeOpt:
     def __init__(self, x):
         self.x = x
+
+
+@jax.tree_util.register_pytree_node_class
+@dataclass
+class ModelParameters:
+    """Model inputs; obs_multiplier is currently a neutral, unused time series."""
+
+    full_points: jax.Array | np.ndarray
+    aging_rate: jax.Array | np.ndarray
+    birth_rate: jax.Array | np.ndarray
+    contact_matrix: jax.Array | np.ndarray
+    beta: jax.Array | float
+    wane: jax.Array | np.ndarray
+    s_rel: jax.Array | np.ndarray
+    i_rel: jax.Array | np.ndarray
+    p_obs: jax.Array | np.ndarray
+    obs_age: jax.Array | np.ndarray
+    relative_contact: jax.Array | np.ndarray
+    vax_rate: jax.Array | np.ndarray
+    maternal_immunity: jax.Array | np.ndarray
+    rec_up: jax.Array | np.ndarray
+    rec_same: jax.Array | np.ndarray
+    import_strength: jax.Array | np.ndarray
+    obs_multiplier: jax.Array | np.ndarray
+
+    def __post_init__(self):
+        for name in (
+            "birth_rate", "relative_contact", "vax_rate",
+            "maternal_immunity", "import_strength", "obs_multiplier",
+        ):
+            if getattr(self, name).shape[0] != self.full_points.shape[0]:
+                raise ValueError(
+                    f"Time-varying parameter '{name}' must match full_points along its first axis"
+                )
+
+    def tree_flatten(self):
+        return tuple(getattr(self, field.name) for field in fields(self)), None
+
+    @classmethod
+    def tree_unflatten(cls, aux_data, children):
+        # JAX may reconstruct trees with abstract or batched leaves.
+        instance = cls.__new__(cls)
+        for field, value in zip(fields(cls), children):
+            setattr(instance, field.name, value)
+        return instance
 
 
 ####### Utility functions #######
@@ -680,7 +726,7 @@ def x_to_params(
     birth_rate_multiplier=1.0,
     coupling_scale=1.0,
 ):
-    """Map fitted parameters to model inputs.
+    """Map fitted parameters to ModelParameters, optionally with contact multipliers.
 
     Multiply each new interaction contribution by the shared coupling_scale so
     the existing burn-in schedule ramps all enabled interactions together.
@@ -796,25 +842,18 @@ def x_to_params(
     END = pd.to_datetime(end_date)
     FULL_PERIOD = pd.date_range(start=EPOCH, end=END, freq="D")
     FULL_POINTS = jnp.array(date_to_t(FULL_PERIOD))
-    if len(BIRTH_RATE) < len(FULL_POINTS):
-        # repeat last year of birth rate to fill in the rest of FULL_POINTS
-        last_year = BIRTH_RATE[-365:]
-        num_repeats = (len(FULL_POINTS) - len(BIRTH_RATE)) // 365 + 1
-        BIRTH_RATE = jnp.concatenate(
-            [BIRTH_RATE]
-            + [jnp.tile(last_year, num_repeats)[: len(FULL_POINTS) - len(BIRTH_RATE)]]
-        )
-        # same with IMPORT_STRENGTH
-        last_year_import = IMPORT_STRENGTH[-365:]
-        num_repeats_import = (len(FULL_POINTS) - len(IMPORT_STRENGTH)) // 365 + 1
-        IMPORT_STRENGTH = jnp.concatenate(
-            [IMPORT_STRENGTH]
-            + [
-                jnp.tile(last_year_import, num_repeats_import)[
-                    : len(FULL_POINTS) - len(IMPORT_STRENGTH)
-                ]
-            ]
-        )
+
+    def match_full_period(values):
+        if len(values) == 0:
+            raise ValueError("Birth rate and import strength must not be empty")
+        if len(values) < len(FULL_POINTS):
+            missing = len(FULL_POINTS) - len(values)
+            repeats = (missing + min(365, len(values)) - 1) // min(365, len(values))
+            values = jnp.concatenate((values, jnp.tile(values[-365:], repeats)[:missing]))
+        return values[: len(FULL_POINTS)]
+
+    BIRTH_RATE = match_full_period(BIRTH_RATE)
+    IMPORT_STRENGTH = match_full_period(IMPORT_STRENGTH)
 
     n = 0
     if pathogen == "sim":
@@ -1285,7 +1324,13 @@ def x_to_params(
         true_OBS_AGE = true_OBS_AGE.at[0:3].set(OBS_AGE[0])
         true_OBS_AGE = true_OBS_AGE.at[3:12].set(OBS_AGE[1])
         true_OBS_AGE = true_OBS_AGE.at[12 : 12 * 5].set(OBS_AGE[2])
-        true_OBS_AGE = true_OBS_AGE.at[12 * 5 :].set(OBS_AGE[3:])
+        if "split" in option1:
+            adult_obs_age = OBS_AGE[3:]
+        else:
+            adult_obs_age = OBS_AGE[jnp.array([3, 4, 4, 5, 6])]
+        true_OBS_AGE = true_OBS_AGE.at[12 * 5 :].set(adult_obs_age)
+    else:
+        true_OBS_AGE = OBS_AGE
     if ("Influenza" in pathogen) and ("nvax" not in option1):
         protection_param = S_REL * P_OBS
         max_eff = (protection_param[-2] - protection_param[-1]) / protection_param[-2]
@@ -1380,7 +1425,9 @@ def x_to_params(
             )
 
     if I_REL.ndim == 1:
-        I_REL = jnp.tile(I_REL.reshape(-1, 1), (1, NAG))
+        I_REL = jnp.tile(
+            I_REL.reshape(-1, 1), (1, true_NAG if "months" in option1 else NAG)
+        )
 
     if "daycare" in option2:
         parent_labor = [
@@ -1427,44 +1474,25 @@ def x_to_params(
             * (1 + DAYCARE * relative_parent_labor_interp.reshape(-1, 1))
         )
 
-    if "months" in option1:
-        params = (
-            FULL_POINTS,
-            AGING_RATE,
-            BIRTH_RATE,
-            CONTACT_MATRIX,
-            BETA,
-            WANE,
-            S_REL,
-            I_REL,
-            P_OBS,
-            true_OBS_AGE,
-            RELATIVE_CONTACT,
-            VAX_RATE,
-            MATERNAL_IMMUNITY,
-            REC_UP,
-            REC_SAME,
-            IMPORT_STRENGTH,
-        )
-    else:
-        params = (
-            FULL_POINTS,
-            AGING_RATE,
-            BIRTH_RATE,
-            CONTACT_MATRIX,
-            BETA,
-            WANE,
-            S_REL,
-            I_REL,
-            P_OBS,
-            OBS_AGE,
-            RELATIVE_CONTACT,
-            VAX_RATE,
-            MATERNAL_IMMUNITY,
-            REC_UP,
-            REC_SAME,
-            IMPORT_STRENGTH,
-        )
+    params = ModelParameters(
+        full_points=FULL_POINTS,
+        aging_rate=AGING_RATE,
+        birth_rate=BIRTH_RATE,
+        contact_matrix=CONTACT_MATRIX,
+        beta=BETA,
+        wane=WANE,
+        s_rel=S_REL,
+        i_rel=I_REL,
+        p_obs=P_OBS,
+        obs_age=true_OBS_AGE,
+        relative_contact=RELATIVE_CONTACT,
+        vax_rate=VAX_RATE,
+        maternal_immunity=MATERNAL_IMMUNITY,
+        rec_up=REC_UP,
+        rec_same=REC_SAME,
+        import_strength=IMPORT_STRENGTH,
+        obs_multiplier=jnp.ones_like(FULL_POINTS),
+    )
 
     if print_params:
         param_names = [
@@ -2139,10 +2167,10 @@ def get_attack_rate_bounds(pathogen):
 ####### Generating interesting quantities from ODE results #######
 def calculate_R0_from_params(params, census_age_pop):
     AGING_RATE, CONTACT_MATRIX, BETA, REC_UP = (
-        params[1],
-        params[3],
-        params[4],
-        params[13],
+        params.aging_rate,
+        params.contact_matrix,
+        params.beta,
+        params.rec_up,
     )
     V = np.diag(REC_UP[0] + AGING_RATE) - np.diag(AGING_RATE[:-1], k=-1)
     F = BETA * CONTACT_MATRIX * census_age_pop[:, None] / census_age_pop[None, :]
@@ -2162,7 +2190,7 @@ def susceptibility(solution, params=None, S_REL=None, N_C=2, NAG=7, N_S=3):
     Generate susceptibility by age group from ODE solutions
     """
     if S_REL is None:
-        S_REL = params[6]
+        S_REL = params.s_rel
     shaped_solution = solution.ys.T[1:, :].reshape((2 * N_S + 1, NAG, -1))
     susceptible = shaped_solution[0 : 2 * N_S : 2, :, :]
     sus = np.sum(S_REL[:, None, None] * susceptible[:, :, :], axis=0).T

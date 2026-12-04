@@ -7,10 +7,25 @@ import jax.numpy as jnp
 interp_fn = jax.vmap(jnp.interp, in_axes=(None, None, 1), out_axes=0)
 
 def deltas(t, state, args):
-    (FULL_POINTS, AGING_RATE, BIRTH_RATE, CONTACT_MATRIX, # population parameters
-    BETA, WANE, S_REL, I_REL, P_OBS, OBS_AGE, RELATIVE_CONTACT, VAX_RATE, MATERNAL_IMMUNITY, # fit parameters
-    REC_UP, REC_SAME, IMPORT_STRENGTH, NAG) = args # fixed pathogen parameters
-    N_S = 3
+    params = args
+    FULL_POINTS = params.full_points
+    AGING_RATE = params.aging_rate
+    BIRTH_RATE = params.birth_rate
+    CONTACT_MATRIX = params.contact_matrix
+    BETA = params.beta
+    WANE = params.wane
+    S_REL = params.s_rel
+    I_REL = params.i_rel
+    P_OBS = params.p_obs
+    OBS_AGE = params.obs_age
+    RELATIVE_CONTACT = params.relative_contact
+    VAX_RATE = params.vax_rate
+    MATERNAL_IMMUNITY = params.maternal_immunity
+    REC_UP = params.rec_up
+    REC_SAME = params.rec_same
+    IMPORT_STRENGTH = params.import_strength
+    NAG = AGING_RATE.shape[0]
+    N_S = S_REL.shape[0]
     delta = jnp.zeros((2*N_S+1,NAG))
     maternal = state[0]
     delta_maternal = 0

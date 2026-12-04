@@ -330,7 +330,7 @@ def worker(args):
     infectious = shaped_values[1:2*N_S:2, :, :]
     susceptible = shaped_values[0:2*N_S:2, :, :]
     # find the average population susceptibility
-    effective_susceptibles = jnp.sum(susceptible * params[6][:, None, None], axis=0).T
+    effective_susceptibles = jnp.sum(susceptible * params.s_rel[:, None, None], axis=0).T
     susceptibility_by_age = effective_susceptibles / population_size_curtailed
     total_susceptibility = jnp.sum(effective_susceptibles, axis=1) / jnp.sum(population_size_curtailed, axis=1)
     peak_susceptibility_by_age_by_season = susceptibility_by_age.reshape((n_seasons, 365, NAG)).max(axis=1)
@@ -357,13 +357,12 @@ def worker(args):
     # how many infections are caused by each age group in each season?
     # Calculate force of infection from each age group to each receiving age group
     # Shape: (NAG_recieving, NAG_causing, time)
-    relative_contact = params[10][-days_to_keep:].T
-    foi_matrix = params[4] * relative_contact[:, None, :] * relative_contact[None, :, :] * params[3][:, :, None] * (all_infectious[None, :, :] / jnp.sum(population_size_curtailed, axis=1)[None, None, :])
+    relative_contact = params.relative_contact[-days_to_keep:].T
+    foi_matrix = params.beta * relative_contact[:, None, :] * relative_contact[None, :, :] * params.contact_matrix[:, :, None] * (all_infectious[None, :, :] / jnp.sum(population_size_curtailed, axis=1)[None, None, :])
     # Calculate new infections: susceptible * foi * susceptibility by class
     # susceptible shape: (N_S, NAG, time)
     # foi_matrix shape: (NAG_recieving, NAG_causing, time)
-    # params[6] shape: (N_S,)
-    infections_matrix = params[6][:, None, None, None] * foi_matrix[None, :, :, :] * susceptible[:, :, None, :]
+    infections_matrix = params.s_rel[:, None, None, None] * foi_matrix[None, :, :, :] * susceptible[:, :, None, :]
     # Sum over susceptibility classes and receiving age groups to get infections caused by each age group
     # Shape: (NAG_causing, time)
     infections_caused_by_age = infections_matrix.sum(axis=(0, 1))
@@ -375,8 +374,8 @@ def worker(args):
     infections_caused_by_age_by_season = jnp.concatenate([infections_caused_by_age_by_season,
         infections_caused_by_age_summed_by_season[:, None]], axis=1)
     # weight by infection hospitalization ratio
-    P_OBS = params[8]
-    OBS_AGE = params[9]
+    P_OBS = params.p_obs
+    OBS_AGE = params.obs_age
     hospitalizations_caused_by_age = jnp.sum(infections_matrix * P_OBS[:, None, None, None] * OBS_AGE[None, :, None, None], axis=(0, 1))
     hospitalizations_caused_by_age_by_season = hospitalizations_caused_by_age.reshape((NAG, n_seasons, 365)).sum(axis=2).T
     hospitalizations_caused_by_age_summed = hospitalizations_caused_by_age.sum(axis=0)

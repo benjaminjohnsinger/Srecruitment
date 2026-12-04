@@ -396,7 +396,7 @@ def get_likelihood(
                 #  , rescale=bounds
             )
             if "pp" in option2:
-                pp_opt = sim_params[8]
+                pp_opt = sim_params.p_obs
             lh = -SIS_likelihood(
                 data,
                 daily_hospitalization_rates,
@@ -447,7 +447,7 @@ def get_likelihood(
                 #  , rescale=bounds
             )
             if "pp" in option2:
-                pp_opt = sim_params[8]
+                pp_opt = sim_params.p_obs
             lh = -SIS_likelihood(
                 data,
                 daily_hospitalization_rates,
@@ -485,7 +485,7 @@ def get_likelihood(
                 #  , rescale=bounds
             )
             if "pp" in option2:
-                pp_opt = sim_params[8]
+                pp_opt = sim_params.p_obs
             lh = -SIS_likelihood(
                 data,
                 daily_hospitalization_rates,
