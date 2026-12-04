@@ -62,7 +62,7 @@ class ModelParameters:
         return instance
 
 
-####### Utility functions #######
+###### Utility functions ######
 
 
 def date_to_t(date, start_date=pd.to_datetime("1970-01-01")):
