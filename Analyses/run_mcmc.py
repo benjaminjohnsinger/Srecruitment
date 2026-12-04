@@ -49,30 +49,6 @@ def _first_param_transformed_log_jacobian(x_transformed):
     # beta = 1 / (1 - beta_t) so |dbeta/dbeta_t| = 1 / (1 - beta_t)^2.
     return -2.0 * jnp.log(jnp.abs(1.0 - x_transformed[..., 0]))
 
-
-# def _overdispersion_to_transformed(overdispersion):
-#     return jnp.log(overdispersion)
-
-
-# def _overdispersion_from_transformed(overdispersion_t):
-#     return jnp.exp(overdispersion_t)
-
-
-# def _transform_last_param(x):
-#     x = jnp.asarray(x)
-#     return x.at[..., -1].set(_overdispersion_to_transformed(x[..., -1]))
-
-
-# def _inverse_transform_last_param(x):
-#     x = jnp.asarray(x)
-#     return x.at[..., -1].set(_overdispersion_from_transformed(x[..., -1]))
-
-
-# def _last_param_transformed_log_jacobian(x_transformed):
-#     # overdispersion = exp(overdispersion_t) so |doverdispersion/doverdispersion_t| = exp(overdispersion_t)
-#     return x_transformed[..., -1]
-
-
 def _init_worker(
     pathogen,
     lockdown,
