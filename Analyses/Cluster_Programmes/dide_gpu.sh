@@ -1,10 +1,10 @@
 #!/bin/bash
-#SBATCH --job-name=hmpv
-#SBATCH --gres=gpu:nvidia_l40s:1
+#SBATCH --job-name=mtycvx
+#SBATCH --gres=gpu:nvidia_l40s:2
 #SBATCH --time=24:00:00
 
 # Array job specifications:
-#SBATCH --array=0-3
+#SBATCH --array=0-5
 #SBATCH --output=%x_%A_%a.out
 #SBATCH --error=%x_%A_%a.err
 
@@ -16,11 +16,12 @@ echo $CUDA_VISIBLE_DEVICES
 
 source ~/Srecruitment/jax_env/bin/activate
 
-max_age_proportions=(0.007 0.005 0.008 0.004)
+pathogens=("RSV" "Metapneumovirus" "Parainfluenza3" "Adenovirus" "InfluenzaA" "InfluenzaB")
+seeds=(261207 261207 261207 261207 261207 261207)
+maxage=(0.028 0.006 0.004 0.003 0.035 0.035)
+fixage=("None" 0 "None" "None" "None" "None")
 
 control_args=(
-    --pathogen Metapneumovirus
-    --seed 260622
     --lockdown_type Exponential
     --omicron_dip True
     --omicron_dip_floor 0.25
@@ -29,7 +30,6 @@ control_args=(
     --school_age_children True
     --mistry_population True
     --beta_binomial_overdispersion True
-    --fixed_age_index 0
     --immunity_constraints True
     --import_multiplier 1e-9
     --opt_size 200
@@ -39,4 +39,7 @@ control_args=(
 
 python -u Analyses/fit_opt.py \
     "${control_args[@]}" \
-    --max_age_proportion "${max_age_proportions[$SLURM_ARRAY_TASK_ID]}"
+    --pathogen "${pathogens[$SLURM_ARRAY_TASK_ID]}" \
+    --max_age_proportion "${maxage[$SLURM_ARRAY_TASK_ID]}" \
+    --fixed_age_index "${fixage[$SLURM_ARRAY_TASK_ID]}" \
+    --seed "${seeds[$SLURM_ARRAY_TASK_ID]}"
