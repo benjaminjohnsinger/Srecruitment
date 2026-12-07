@@ -1,5 +1,5 @@
 module purge
-module load GCCcore/14.3.0
+module --ignore_cache load GCCcore/14.3.0
 module load Compiler/GCCcore/14.3.0/Python/3.13.5
 
 export PIP_CACHE_DIR=/tmp/$USER/pip-cache
