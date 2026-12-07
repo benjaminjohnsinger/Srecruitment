@@ -4492,6 +4492,130 @@ def print_parameter_table(pathogens, option2s, seeds, pruners=None, betat=False)
     print(param_table.to_csv(sep=",", index=False))
 
 
+def _infection_summary(values, times, params, season_start, season_end):
+    """Calculate a seasonal infection rate and first-infectious age share."""
+    times = np.asarray(times)
+    values = np.asarray(values)
+    nag = len(params.aging_rate)
+    shaped = values[1:].reshape(2 * N_S + 1, nag, -1)
+    susceptible = shaped[0 : 2 * N_S : 2]
+    infectious = shaped[1 : 2 * N_S : 2]
+    population = np.asarray(calculate_population_size(values, NAG=nag))
+    if not np.isfinite(values).all() or np.any(population <= 0):
+        raise ValueError("Simulation contains non-finite values or non-positive population.")
+
+    full_points = np.asarray(params.full_points)
+    indices = np.searchsorted(full_points, times)
+    if np.any(indices >= len(full_points)) or not np.array_equal(full_points[indices], times):
+        raise ValueError("Simulation times must be present in the parameter time series.")
+    relative_contact = np.asarray(params.relative_contact)[indices]
+    import_strength = np.asarray(params.import_strength)[indices]
+    contact = np.asarray(params.contact_matrix)
+    infectious_contact = np.sum(np.asarray(params.i_rel)[:, :, None] * infectious, axis=0).T
+    weighted_infectious = relative_contact * infectious_contact / population
+    force = float(params.beta) * relative_contact * (
+        weighted_infectious @ contact.T
+        + import_strength[:, None] * (relative_contact @ contact.T)
+    )
+    if not np.isfinite(force).all():
+        raise ValueError("Simulation produced a non-finite force of infection.")
+    incidence = np.sum(
+        susceptible * np.asarray(params.s_rel)[:, None, None] * force.T[None, :, :],
+        axis=(0, 1),
+    )
+    season = (times >= season_start) & (times <= season_end)
+    season_rate = sp.integrate.trapezoid(incidence[season], times[season]) / population[
+        np.searchsorted(times, season_start)
+    ].sum()
+
+    if len(times) < 365 * 4:
+        raise ValueError("The simulation must include at least 1460 daily points.")
+    if nag not in (7, 8, 65):
+        raise ValueError("Unsupported age grouping for the under-five calculation.")
+    first_infectious_by_age = infectious[0, :, : 365 * 4].mean(axis=1)
+    total = first_infectious_by_age.sum()
+    if total <= 0:
+        raise ValueError("Cannot calculate first-infectious age share with no first-class infections.")
+    under_five_groups = 60 if nag == 65 else 3
+    return season_rate, first_infectious_by_age[:under_five_groups].sum() / total
+
+
+def print_infection_table(
+    pathogens, option2s, seeds, pruners=None, betat=False, n_samples=100,
+    season_start="2016-10-01", random_seed=260604,
+):
+    """Print posterior medians and 95% intervals for seasonal infections and age share.
+
+    The age share uses the first 1460 daily points, as in plot_opt.py, and is
+    based on first-class infectious prevalence, not a birth-cohort probability.
+    The seasonal rate includes reinfections and is not a probability.
+
+    Example, using the setup in this module's main block:
+        print_infection_table(
+            pathogens, option2s, seeds, pruners, betat=True,
+        )
+    """
+    from diffrax import RESULTS
+    from likelihood import run_simulation
+
+    if pruners is None:
+        pruners = [0] * len(pathogens)
+    if not pathogens or not (len(pathogens) == len(option2s) == len(seeds) == len(pruners)):
+        raise ValueError("Pathogens, options, seeds and pruners must have equal non-zero lengths.")
+    if len(set(pathogens)) != len(pathogens):
+        raise ValueError("Pathogen names must be unique.")
+    times = np.asarray(POINTS)
+    if times.ndim != 1 or len(times) < 2 or not np.all(np.diff(times) == 1):
+        raise ValueError("points must be a contiguous sequence of daily times.")
+    season_begin = date_to_t(season_start)
+    season_end = date_to_t(pd.Timestamp(season_start) + pd.DateOffset(years=1))
+    if len(times) < 365 * 4:
+        raise ValueError("points must include at least 1460 daily points.")
+    if season_begin < times[0] or season_end > times[-1]:
+        raise ValueError("points must cover the entire season.")
+    if not isinstance(n_samples, int) or isinstance(n_samples, bool) or n_samples < 1:
+        raise ValueError("n_samples must be a positive integer.")
+    nag = (np.size(STATE0) - 1) // (2 * N_S + 1)
+    if nag < 3 or np.size(STATE0) != 1 + (2 * N_S + 1) * nag:
+        raise ValueError("state0 must contain maternal and age-structured model compartments.")
+
+    rng = np.random.default_rng(random_seed)
+    table = {}
+    for pathogen, option2, seed, prune in zip(pathogens, option2s, seeds, pruners):
+        chain = load_mcmc_chain(
+            pathogen, seed, lockdown, option1, option2,
+            just_chain=True, prune=prune, prefix="", betat=betat,
+        )
+        if chain is None or chain.ndim != 2 or len(chain) < n_samples or not np.isfinite(chain).all():
+            raise ValueError(f"Not enough finite MCMC samples for {pathogen}.")
+        summaries = []
+        for sample in chain[rng.choice(len(chain), n_samples, replace=False)]:
+            params = x_to_params(
+                sample, pathogen, lockdown, option1, option2, NAG=nag,
+                end_date=str(t_to_date(int(times[-1])).date()),
+            )
+            solution = run_simulation(params, STATE0, int(times[-1]), times, NAG=nag)
+            if solution.result != RESULTS.successful:
+                raise RuntimeError(f"Simulation failed for {pathogen}: {solution.result}")
+            summaries.append(_infection_summary(
+                solution.ys.T, times, params, season_begin, season_end,
+            ))
+        quantiles = np.percentile(summaries, [2.5, 50, 97.5], axis=0)
+        table[pathogen] = [
+            f"{median:.4f} ({low:.4f}—{high:.4f})"
+            for low, median, high in quantiles.T
+        ]
+    result = pd.DataFrame(
+        table, index=[
+            f"Infections per person, season starting {season_start}",
+            "Share of first-class infectious prevalence under five (first 1460 days)",
+        ],
+    )
+    result.index.name = "Quantity"
+    print(result.to_csv())
+    return result
+
+
 # plot trajectory of infecteds and effective susceptibles over time from one mcmc sample for one pathogen
 def plot_phase_diagram(
     ax,
@@ -4945,7 +5069,7 @@ if __name__ == "__main__":
     plt.rcParams["font.sans-serif"] = ["Helvetica"]
 
     seed = 260531
-    option1 = "dedupsac"
+    option1 = "dedupsacbbmty"
     lockdown = "ExponentialODipLinear"
 
     NAG = 7 + ("split" in option1)
@@ -4955,18 +5079,24 @@ if __name__ == "__main__":
         )
         from Parameters.census_population import AGE_GROUPS_split as AGE_GROUPS
         from Parameters.census_population import CENSUS_AGE_POP_split as CENSUS_AGE_POP
+    elif "sac" in option1 and "mty" in option1:
+        from Parameters.census_population import AGE_GROUP_NAMES_sac as AGE_GROUP_NAMES
+        from Parameters.census_population import AGE_GROUPS_MISTRY_sac as AGE_GROUPS
+        from Parameters.census_population import MISTRY_AGE_POP_sac as CENSUS_AGE_POP
     elif "sac" in option1:
         from Parameters.census_population import AGE_GROUP_NAMES_sac as AGE_GROUP_NAMES
         from Parameters.census_population import AGE_GROUPS_sac as AGE_GROUPS
         from Parameters.census_population import CENSUS_AGE_POP_sac as CENSUS_AGE_POP
     else:
-        from Parameters.census_population import AGE_GROUP_NAMES, CENSUS_AGE_POP
+        from Parameters.census_population import AGE_GROUP_NAMES, AGE_GROUPS, CENSUS_AGE_POP
     CONTACT_MATRIX = jnp.asarray(
         pd.read_csv(
             "Data/Processed/contact_matrices/KP"
             + ["", "_split"][NAG > 7]
             + ["", "_sac"]["sac" in option1]
-            + "_contact_all_US_Census.csv",
+            + "_contact_all_"
+            + ["US_Census", "Mistry"]["mty" in option1]
+            + ".csv",
             delimiter=",",
             header=None,
         ).values
@@ -5052,17 +5182,18 @@ if __name__ == "__main__":
         100,
         100,
     ]
-    walkers = [32, 32, 32, 32, 32, 32]
 
-    pruners = [200] * 6
-    fig, axes_A = plt.subplots(2, 3, figsize=(8.5, 6))
-    plot_fits_and_sus(axes_A, 10, betat=True, lhs=True)
-    plt.tight_layout()
-    plt.savefig("Figures/lhs_fits_and_sus.png", dpi=300)
-    plt.close()
+    pruners = [100, 100, 100, 300, 0, 0]
+    # walkers = [32, 34, 34, 34, 32, 32]
+    print_infection_table(pathogens, option2s, seeds, pruners, betat=True)
+    # # fig, axes_A = plt.subplots(2, 3, figsize=(8.5, 6))
+    # # plot_fits_and_sus(axes_A, 10, betat=True, lhs=False)
+    # # plt.tight_layout()
+    # # plt.savefig("Figures/mistry_fits_and_sus.png", dpi=300)
+    # # plt.close()
 
-    # # option1 = "dedupsacbb"
-    # pruners = [100, 100, 100, 100, 800, 100]
+    # print_parameter_table(pathogens, option2s, seeds, pruners, betat=True)
+
 
     # for pathogen, option2, seed, pruner in zip(pathogens, option2s, seeds, pruners):
     #     fig, axes = plt.subplots(5, 4, figsize=(8.5, 8.5))
