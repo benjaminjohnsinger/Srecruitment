@@ -12,6 +12,8 @@ module purge
 module use /modules/modules/all/Core
 module load GCCcore/14.3.0 OpenSSL/3 Python/3.13.5
 
+source ~/Srecruitment/jax_env/bin/activate
+
 max_age_proportions=(0.007 0.005 0.008 0.004)
 
 control_args=(
