@@ -1,4 +1,4 @@
-module purge
+module reset
 module --ignore_cache load GCCcore/14.3.0
 module load Compiler/GCCcore/14.3.0/Python/3.13.5
 
