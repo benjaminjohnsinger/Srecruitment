@@ -1197,7 +1197,7 @@ if __name__ == "__main__":
 
     # # save daily hospitalization counts and pop by age group month for use in incidence calculation
     daily_hospitalization_counts.to_csv(
-        "Data/Processed/KPSC_ARI_nonCOVID_hospitalizations_by_day_age_group_sac_dedup_decov.csv"
+        "Data/Processed/KPSC_ARI_nonCOVID_hospitalizations_by_day_age_group_sac_dedup_cvx.csv"
     )
     # pop_by_age_group_month.to_csv(
     #     "Data/Processed/KPSC_population_by_age_group_monthly_sac.csv"
@@ -1205,7 +1205,7 @@ if __name__ == "__main__":
 
     # load counts and pop by age group month from csv files
     daily_hospitalization_counts = pd.read_csv(
-        "Data/Processed/KPSC_ARI_nonCOVID_hospitalizations_by_day_age_group_sac_dedup_decov.csv",
+        "Data/Processed/KPSC_ARI_nonCOVID_hospitalizations_by_day_age_group_sac_dedup_cvx.csv",
         index_col=0,
         parse_dates=True,
     )
@@ -1219,12 +1219,12 @@ if __name__ == "__main__":
         pop_by_age_group_month.resample("D").ffill(), axis=1
     )
     daily_hospitalization_rates.to_csv(
-        "Data/Processed/KPSC_ARI_nonCOVID_hospitalization_rates_by_day_age_group_sac_dedup_decov.csv"
+        "Data/Processed/KPSC_ARI_nonCOVID_hospitalization_rates_by_day_age_group_sac_dedup_cvx.csv"
     )
     # # # save daily test counts for use in incidence calculation
     daily_test_counts = daily_test_counts.set_index("Hospitalization date")
     daily_test_counts.to_csv(
-        "Data/Processed/KPSC_ARI_hospitalized_pathogen_panel_test_counts_by_hosp_day_pathogen_age_group_sac_dedup_decov.csv"
+        "Data/Processed/KPSC_ARI_hospitalized_pathogen_panel_test_counts_by_hosp_day_pathogen_age_group_sac_dedup_cvx.csv"
     )
 
     NAG = len(AGE_GROUP_NAMES)
@@ -1233,7 +1233,7 @@ if __name__ == "__main__":
 
     # load daily test counts
     daily_test_counts = pd.read_csv(
-        "Data/Processed/KPSC_ARI_hospitalized_pathogen_panel_test_counts_by_hosp_day_pathogen_age_group_sac_dedup_decov.csv",
+        "Data/Processed/KPSC_ARI_hospitalized_pathogen_panel_test_counts_by_hosp_day_pathogen_age_group_sac_dedup_cvx.csv",
         index_col=0,
         parse_dates=True,
     )
@@ -1277,7 +1277,7 @@ if __name__ == "__main__":
         ax[1, 0].set_ylabel("Proportion Positive / Total Tests (scaled)")
         plt.tight_layout()
         plt.savefig(
-            f"Figures/KPSC_panel_{pathogen}_proportion_positive_and_total_tests_by_age_group_monthly_sac_dedup_decov.png",
+            f"Figures/KPSC_panel_{pathogen}_proportion_positive_and_total_tests_by_age_group_monthly_sac_dedup_cvx.png",
             dpi=300,
         )
 
