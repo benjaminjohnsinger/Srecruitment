@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=hmpv
-#SBATCH --gres=gpu:nvidia_l40s:4
+#SBATCH --gres=gpu:nvidia_l40s:1
 #SBATCH --time=24:00:00
 
 # Array job specifications:
@@ -11,6 +11,8 @@
 module purge
 module use /modules/modules/all/Core
 module load GCCcore/14.3.0 OpenSSL/3 Python/3.13.5
+
+echo $CUDA_VISIBLE_DEVICES
 
 source ~/Srecruitment/jax_env/bin/activate
 
