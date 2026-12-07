@@ -3129,6 +3129,185 @@ def _load_fit_solutions(source, NAG, n_samples):
     return jax.tree_util.tree_map(lambda *values: np.stack(values), *cached)
 
 
+def _simulate_fit_samples(
+    source: FitSource,
+    points,
+    state0,
+    NAG,
+    n_samples,
+    outputs,
+    *,
+    save_data=False,
+    load_data=False,
+    betat=None,
+    lhs=None,
+):
+    """Return ``outputs(solution, params, key, overdispersion)`` for posterior draws.
+
+    Each draw is simulated (or loaded from cache) once inside a jitted vmap.
+    """
+    # Apply overrides to the source so chain loading and cache paths agree.
+    source = replace(
+        source,
+        betat=source.betat if betat is None else betat,
+        lhs=source.lhs if lhs is None else lhs,
+    )
+    controls = source.controls
+    chain = _load_source_chain(source, prefix="")
+    np.random.seed(260604)
+    # choose n_samples random rows from chain
+    random_indices = np.random.choice(chain.shape[0], size=n_samples, replace=False)
+    random_samples = chain[random_indices, :]
+    overdispersions = (
+        random_samples[:, -1] if "bb" in controls.option1 else np.zeros(n_samples)
+    )
+    keys = _fit_draw_keys(overdispersions)
+    if load_data:
+        solutions = _load_fit_solutions(source, NAG, n_samples)
+
+        def get_cached_outputs(x, solution, key, overdispersion):
+            params = x_to_params(x, controls, NAG=NAG)
+            return outputs(solution, params, key, overdispersion)
+
+        results = jax.jit(jax.vmap(get_cached_outputs))(
+            random_samples, solutions, keys, overdispersions
+        )
+    else:
+        from likelihood import run_simulation
+
+        def get_outputs(x, key, overdispersion):
+            params = x_to_params(x, controls, NAG=NAG)
+            solution = run_simulation(params, state0, int(points[-1]), points, NAG=NAG)
+            return (
+                solution if save_data else None,
+                outputs(solution, params, key, overdispersion),
+            )
+
+        solutions, results = jax.jit(jax.vmap(get_outputs))(
+            random_samples, keys, overdispersions
+        )
+        if save_data:
+            np.save(
+                _fit_sample_path(source, NAG, n_samples),
+                jax.tree_util.tree_map(np.array, solutions),
+            )
+    return jax.tree_util.tree_map(np.asarray, results)
+
+
+def _fit_pathogen_data(controls, NAG):
+    option1 = controls.option1
+    _, _, _, p_time_to_obs, data_full = pathogen_parameters(
+        controls.pathogen.full_name,
+        import_multiplier=1e-9,
+        incidence_data=False,
+        hosp=True,
+        NAG=NAG,
+        dedup=("dedup" in option1),
+        sac=("sac" in option1),
+        improved_covid_exclusion=("cvx" in option1),
+    )
+    return p_time_to_obs, data_full
+
+
+def _fit_alpha(n_samples):
+    return (4 / 3) / (1 + (1 / 3) * n_samples)
+
+
+def _draw_age_fits(
+    ax,
+    controls,
+    pathogen_idx,
+    dates,
+    drawn_paths,
+    AGE_GROUP_NAMES,
+    AGE_GROUPS,
+    NAG,
+    colors=None,
+):
+    fig = ax[0].figure
+    pathogen, option1 = controls.pathogen.full_name, controls.option1
+    cs = [colors[pathogen_idx]] * NAG if colors is not None else hsv_colors
+    for age_group_idx, age_group_name in enumerate(AGE_GROUP_NAMES):
+        _add_fit_collection(
+            ax[age_group_idx],
+            dates,
+            drawn_paths[:, :, age_group_idx],
+            color=cs[age_group_idx],
+            alpha=_fit_alpha(len(drawn_paths)),
+            label="Simulation",
+        )
+        kpsc_proportion_positive_incidence_plot(
+            ax[age_group_idx],
+            pathogen=pathogen,
+            AGE_GROUPS=AGE_GROUPS,
+            AGE_GROUP_NAMES=AGE_GROUP_NAMES,
+            select_age_group=age_group_idx,
+            aggregation="MS",
+            factor=100000,
+            annotations=False,
+            definition="",
+            label="Data",
+            hosp=True,
+            dedup=("dedup" in option1),
+            sac=("sac" in option1),
+            improved_covid_exclusion=("cvx" in option1),
+            title="",
+            color="k",
+            linewidth=0.5,
+        )
+        if pathogen_idx == 0:
+            ax[age_group_idx].set_ylabel(nice_age_group_names[age_group_idx])
+        else:
+            ax[age_group_idx].set_ylabel("")
+        if age_group_idx == 0:
+            ax[age_group_idx].set_title(short_names.get(pathogen, pathogen))
+        ax[age_group_idx].set_xticks(
+            pd.to_datetime(
+                [
+                    "2016-01-01",
+                    "2017-01-01",
+                    "2018-01-01",
+                    "2019-01-01",
+                    "2020-01-01",
+                    "2021-01-01",
+                    "2022-01-01",
+                    "2023-01-01",
+                    "2024-01-01",
+                    "2025-01-01",
+                ]
+            )
+        )
+        if age_group_idx == len(AGE_GROUP_NAMES) - 1:
+            ax[age_group_idx].set_xticklabels(
+                [
+                    "",
+                    "2017",
+                    "",
+                    "2019",
+                    "",
+                    "2021",
+                    "",
+                    "2023",
+                    "",
+                    "2025",
+                ],
+                fontsize=6,
+            )
+            for label in ax[age_group_idx].get_xticklabels():
+                label.set_rotation(45)
+                label.set_horizontalalignment("right")
+                label.set_transform(
+                    label.get_transform()
+                    + mtransforms.ScaledTranslation(
+                        5 / 72.0, 3 / 72.0, fig.dpi_scale_trans
+                    )
+                )
+        else:
+            ax[age_group_idx].set_xticklabels([])
+        ax[age_group_idx].legend().set_visible(False)
+        ax[age_group_idx].tick_params(axis="y", labelsize=6)
+
+
 def plot_fits(
     axes,
     sources: FitSourceSet,
@@ -3142,6 +3321,8 @@ def plot_fits(
     save_data=False,
     load_data=False,
     colors=None,
+    betat=None,
+    lhs=None,
 ):
     """Plot monthly predictive collections using per-sample JAX random keys.
 
@@ -3150,154 +3331,147 @@ def plot_fits(
     sources.validate_shared(
         "deduplicate", "improved_covid_exclusion", "school_age_children"
     )
-    POINTS, STATE0 = points, state0
-    fig = axes.flat[0].figure
-    aggregation = "MS"
-    factor = 100000
     for pathogen_idx, source in enumerate(sources):
-        ax = axes[:, pathogen_idx]
         controls = source.controls
-        pathogen = controls.pathogen.full_name
-        option1 = controls.option1
         print(
-            f"Plotting age-specific fits: {pathogen} "
+            f"Plotting age-specific fits: {controls.pathogen.full_name} "
             f"({pathogen_idx + 1}/{len(sources)}, {n_samples} samples)",
             flush=True,
         )
-        cs = [colors[pathogen_idx]] * NAG if colors is not None else hsv_colors
-        _, _, _, p_time_to_obs, data_full = pathogen_parameters(
-            pathogen,
-            import_multiplier=1e-9,
-            incidence_data=False,
-            hosp=True,
-            NAG=NAG,
-            dedup=("dedup" in option1),
-            sac=("sac" in option1),
-            improved_covid_exclusion=("cvx" in option1),
-        )
-        chain = _load_source_chain(source, prefix="")
-        np.random.seed(260604)
-        # choose n_samples random rows from chain
-        random_indices = np.random.choice(chain.shape[0], size=n_samples, replace=False)
-        random_samples = chain[random_indices, :]
-        overdispersions = (
-            random_samples[:, -1] if "bb" in option1 else np.zeros(n_samples)
-        )
-        keys = _fit_draw_keys(overdispersions)
         dates, draw = _fit_incidence_drawer(
-            POINTS,
-            p_time_to_obs,
-            data_full,
+            points,
+            *_fit_pathogen_data(controls, NAG),
             daily_hospitalization_rates,
             NAG,
             by_age=True,
         )
-        if not load_data:
-            from likelihood import run_simulation
+        drawn_paths = _simulate_fit_samples(
+            source,
+            points,
+            state0,
+            NAG,
+            n_samples,
+            lambda solution, params, key, rho: draw(solution.ys, key, rho),
+            save_data=save_data,
+            load_data=load_data,
+            betat=betat,
+            lhs=lhs,
+        )
+        _draw_age_fits(
+            axes[:, pathogen_idx],
+            controls,
+            pathogen_idx,
+            dates,
+            drawn_paths,
+            AGE_GROUP_NAMES,
+            AGE_GROUPS,
+            NAG,
+            colors,
+        )
 
-            def get_solution(x, key, overdispersion):
-                params = x_to_params(x, controls, NAG=NAG)
-                solution = run_simulation(
-                    params, STATE0, int(POINTS[-1]), POINTS, NAG=NAG
-                )
-                return (
-                    solution if save_data else None,
-                    draw(solution.ys, key, overdispersion),
-                )
 
-            solutions, drawn_paths = jax.jit(jax.vmap(get_solution))(
-                random_samples,
-                keys,
-                overdispersions,
-            )
-        else:
-            solutions = _load_fit_solutions(source, NAG, n_samples)
-            drawn_paths = jax.jit(jax.vmap(draw))(solutions.ys, keys, overdispersions)
-        if save_data:
-            np.save(
-                _fit_sample_path(source, NAG, n_samples),
-                jax.tree_util.tree_map(np.array, solutions),
-            )
-        drawn_paths = np.asarray(drawn_paths)
-        for age_group_idx, age_group_name in enumerate(AGE_GROUP_NAMES):
-            _add_fit_collection(
-                ax[age_group_idx],
-                dates,
-                drawn_paths[:, :, age_group_idx],
-                color=cs[age_group_idx],
-                alpha=(4 / 3) / (1 + (1 / 3) * n_samples),
-                label="Simulation",
-            )
-            kpsc_proportion_positive_incidence_plot(
-                ax[age_group_idx],
-                pathogen=pathogen,
-                AGE_GROUPS=AGE_GROUPS,
-                AGE_GROUP_NAMES=AGE_GROUP_NAMES,
-                select_age_group=age_group_idx,
-                aggregation=aggregation,
-                factor=factor,
-                annotations=False,
-                definition="",
-                label="Data",
-                hosp=True,
-                dedup=("dedup" in option1),
-                sac=("sac" in option1),
-                improved_covid_exclusion=("cvx" in option1),
-                title="",
-                color="k",
-                linewidth=0.5,
-            )
-            if pathogen_idx == 0:
-                ax[age_group_idx].set_ylabel(nice_age_group_names[age_group_idx])
-            else:
-                ax[age_group_idx].set_ylabel("")
-            if age_group_idx == 0:
-                ax[age_group_idx].set_title(short_names.get(pathogen, pathogen))
-            ax[age_group_idx].set_xticks(
-                pd.to_datetime(
-                    [
-                        "2016-01-01",
-                        "2017-01-01",
-                        "2018-01-01",
-                        "2019-01-01",
-                        "2020-01-01",
-                        "2021-01-01",
-                        "2022-01-01",
-                        "2023-01-01",
-                        "2024-01-01",
-                        "2025-01-01",
-                    ]
-                )
-            )
-            if age_group_idx == len(AGE_GROUP_NAMES) - 1:
-                ax[age_group_idx].set_xticklabels(
-                    [
-                        "",
-                        "2017",
-                        "",
-                        "2019",
-                        "",
-                        "2021",
-                        "",
-                        "2023",
-                        "",
-                        "2025",
-                    ],
-                    fontsize=6,
-                )
-                for label in ax[age_group_idx].get_xticklabels():
-                    label.set_rotation(45)
-                    label.set_horizontalalignment("right")
-                    label.set_transform(
-                        label.get_transform()
-                        + mtransforms.ScaledTranslation(
-                            5 / 72.0, 3 / 72.0, fig.dpi_scale_trans
-                        )
-                    )
-            else:
-                ax[age_group_idx].set_xticklabels([])
-            ax[age_group_idx].legend().set_visible(False)
-            ax[age_group_idx].tick_params(axis="y", labelsize=6)
+def _plot_total_fit_data(ax, controls):
+    option1 = controls.option1
+    return kpsc_proportion_positive_incidence_plot(
+        ax,
+        pathogen=controls.pathogen.full_name,
+        aggregation="MS",
+        factor=100000,
+        annotations=False,
+        definition="",
+        label="Data",
+        hosp=True,
+        dedup=("dedup" in option1),
+        sac=("sac" in option1),
+        improved_covid_exclusion=("cvx" in option1),
+        title="",
+        color="k",
+        linewidth=1,
+        zorder=3,
+    )
+
+
+def _total_fit_outputs(draw, NAG):
+    def outputs(solution, params, key, overdispersion):
+        return (
+            draw(solution.ys, key, overdispersion),
+            susceptibility(solution, params, NAG=NAG).sum(axis=1),
+            calculate_population_size(solution.ys.T, NAG=NAG).sum(axis=1),
+        )
+
+    return outputs
+
+
+def _draw_total_fit(
+    ax,
+    controls,
+    color,
+    dates,
+    period,
+    maxinc,
+    drawn_paths,
+    susceptibilities,
+    populations,
+    title_font_size,
+    tick_font_size,
+):
+    fig = ax.figure
+    pathogen = controls.pathogen.full_name
+    _add_fit_collection(
+        ax,
+        dates,
+        drawn_paths,
+        color=color,
+        alpha=_fit_alpha(len(drawn_paths)),
+        label="Simulation",
+    )
+    maxi = np.percentile(np.nanmax(drawn_paths, axis=1), 95)
+    mymax = np.maximum(maxi, maxinc)
+    sus = susceptibilities / populations[0]
+    sus = mymax * (1.18 + (sus - sus.mean(axis=1, keepdims=True)) * 1.7)
+    _add_fit_collection(ax, period, sus, color="grey", alpha=0.01)
+    ax.set_title(nice_names.get(pathogen, pathogen), fontsize=title_font_size)
+    ax.set_xticks(
+        pd.to_datetime(
+            [
+                "2016-01-01",
+                "2017-01-01",
+                "2018-01-01",
+                "2019-01-01",
+                "2020-01-01",
+                "2021-01-01",
+                "2022-01-01",
+                "2023-01-01",
+                "2024-01-01",
+                "2025-01-01",
+            ]
+        )
+    )
+    ax.set_xticklabels(
+        [
+            "2016",
+            "2017",
+            "2018",
+            "2019",
+            "2020",
+            "2021",
+            "2022",
+            "2023",
+            "2024",
+            "2025",
+        ],
+        fontsize=tick_font_size,
+    )
+    for label in ax.get_xticklabels():
+        label.set_rotation(45)
+        label.set_horizontalalignment("right")
+        label.set_transform(
+            label.get_transform()
+            + mtransforms.ScaledTranslation(5 / 72.0, 3 / 72.0, fig.dpi_scale_trans)
+        )
+    ax.legend().set_visible(False)
+    ax.tick_params(axis="y", labelsize=tick_font_size)
+    ax.set_ylabel("")
 
 
 def plot_fits_and_sus(
@@ -3319,137 +3493,143 @@ def plot_fits_and_sus(
     sources.validate_shared(
         "deduplicate", "improved_covid_exclusion", "school_age_children"
     )
-    POINTS, STATE0, PERIOD = points, state0, period
-    fig = np.asarray(axes).flat[0].figure
-    aggregation = "MS"
-    factor = 100000
     for pathogen_idx, source in enumerate(sources):
         ax = np.asarray(axes).flat[pathogen_idx]
         controls = source.controls
-        pathogen, option1 = controls.pathogen.full_name, controls.option1
         print(
-            f"Plotting fits and susceptibility: {pathogen} "
+            f"Plotting fits and susceptibility: {controls.pathogen.full_name} "
             f"({pathogen_idx + 1}/{len(sources)}, {n_samples} samples)",
             flush=True,
         )
-        maxinc = kpsc_proportion_positive_incidence_plot(
-            ax,
-            pathogen=pathogen,
-            aggregation=aggregation,
-            factor=factor,
-            annotations=False,
-            definition="",
-            label="Data",
-            hosp=True,
-            dedup=("dedup" in option1),
-            sac=("sac" in option1),
-            improved_covid_exclusion=("cvx" in option1),
-            title="",
-            color="k",
-            linewidth=1,
-            zorder=3,
-        )
-        _, _, _, p_time_to_obs, data_full = pathogen_parameters(
-            pathogen,
-            import_multiplier=1e-9,
-            incidence_data=False,
-            hosp=True,
-            NAG=NAG,
-            dedup=("dedup" in option1),
-            sac=("sac" in option1),
-            improved_covid_exclusion=("cvx" in option1),
-        )
-        chain = _load_source_chain(source, prefix="", betat=betat, lhs=lhs)
-        np.random.seed(260604)
-        # choose n_samples random rows from chain
-        random_indices = np.random.choice(chain.shape[0], size=n_samples, replace=False)
-        random_samples = chain[random_indices, :]
-        overdispersions = (
-            random_samples[:, -1] if "bb" in option1 else np.zeros(n_samples)
-        )
-        keys = _fit_draw_keys(overdispersions)
+        maxinc = _plot_total_fit_data(ax, controls)
         dates, draw = _fit_incidence_drawer(
-            POINTS,
-            p_time_to_obs,
-            data_full,
+            points,
+            *_fit_pathogen_data(controls, NAG),
             daily_hospitalization_rates,
             NAG,
             by_age=False,
         )
-        from likelihood import run_simulation
-
-        x_to_params(random_samples[0], controls, NAG=NAG)
-
-        def get_solution(x, key, overdispersion):
-            params = x_to_params(x, controls, NAG=NAG)
-            solution = run_simulation(params, STATE0, int(POINTS[-1]), POINTS, NAG=NAG)
-            return (
-                draw(solution.ys, key, overdispersion),
-                susceptibility(solution, params, NAG=NAG).sum(axis=1),
-                calculate_population_size(solution.ys.T, NAG=NAG).sum(axis=1),
-            )
-
-        drawn_paths, susceptibilities, populations = jax.jit(jax.vmap(get_solution))(
-            random_samples,
-            keys,
-            overdispersions,
+        results = _simulate_fit_samples(
+            source,
+            points,
+            state0,
+            NAG,
+            n_samples,
+            _total_fit_outputs(draw, NAG),
+            betat=betat,
+            lhs=lhs,
         )
-        drawn_paths = np.asarray(drawn_paths)
-        _add_fit_collection(
+        _draw_total_fit(
             ax,
+            controls,
+            colors[pathogen_idx],
             dates,
-            drawn_paths,
-            color=colors[pathogen_idx],
-            alpha=(4 / 3) / (1 + (1 / 3) * n_samples),
-            label="Simulation",
+            period,
+            maxinc,
+            *results,
+            title_font_size,
+            tick_font_size,
         )
-        maxi = np.percentile(np.nanmax(drawn_paths, axis=1), 95)
-        mymax = np.maximum(maxi, maxinc)
-        sus = np.asarray(susceptibilities / populations[0])
-        sus = mymax * (1.18 + (sus - sus.mean(axis=1, keepdims=True)) * 1.7)
-        _add_fit_collection(ax, PERIOD, sus, color="grey", alpha=0.01)
-        ax.set_title(nice_names.get(pathogen, pathogen), fontsize=title_font_size)
-        ax.set_xticks(
-            pd.to_datetime(
-                [
-                    "2016-01-01",
-                    "2017-01-01",
-                    "2018-01-01",
-                    "2019-01-01",
-                    "2020-01-01",
-                    "2021-01-01",
-                    "2022-01-01",
-                    "2023-01-01",
-                    "2024-01-01",
-                    "2025-01-01",
-                ]
+
+
+def plot_figure2_panels(
+    axes_A,
+    axes_B,
+    axes_C,
+    sources: FitSourceSet,
+    points,
+    state0,
+    period,
+    daily_hospitalization_rates,
+    colors,
+    AGE_GROUP_NAMES,
+    AGE_GROUPS,
+    NAG=7,
+    n_samples=100,
+    save_data=False,
+    load_data=False,
+    title_font_size=8,
+    tick_font_size=8,
+    betat=None,
+    lhs=None,
+):
+    """Plot Figure 2 panels A-C from one shared set of posterior simulations.
+
+    Equivalent to calling ``plot_fits_and_sus``, ``plot_fits`` and
+    ``plot_susceptibility`` separately, but each pathogen's ODE is solved once.
+    """
+    sources.validate_shared(
+        "deduplicate", "improved_covid_exclusion", "school_age_children"
+    )
+    axes_A = np.asarray(axes_A)
+    axes_C = np.asarray(axes_C)
+    for pathogen_idx, source in enumerate(sources):
+        controls = source.controls
+        print(
+            f"Plotting Figure 2 panels: {controls.pathogen.full_name} "
+            f"({pathogen_idx + 1}/{len(sources)}, {n_samples} samples)",
+            flush=True,
+        )
+        ax_A = axes_A.flat[pathogen_idx]
+        maxinc = _plot_total_fit_data(ax_A, controls)
+        fit_data = _fit_pathogen_data(controls, NAG)
+        dates, draw_total = _fit_incidence_drawer(
+            points, *fit_data, daily_hospitalization_rates, NAG, by_age=False
+        )
+        _, draw_age = _fit_incidence_drawer(
+            points, *fit_data, daily_hospitalization_rates, NAG, by_age=True
+        )
+        sus_dates, normalized_susceptibility = _susceptibility_normalizer(points, NAG)
+        total_outputs = _total_fit_outputs(draw_total, NAG)
+
+        def outputs(solution, params, key, overdispersion):
+            return (
+                total_outputs(solution, params, key, overdispersion),
+                draw_age(solution.ys, key, overdispersion),
+                normalized_susceptibility(solution, params),
             )
+
+        total, age_paths, age_susceptibility = _simulate_fit_samples(
+            source,
+            points,
+            state0,
+            NAG,
+            n_samples,
+            outputs,
+            save_data=save_data,
+            load_data=load_data,
+            betat=betat,
+            lhs=lhs,
         )
-        ax.set_xticklabels(
-            [
-                "2016",
-                "2017",
-                "2018",
-                "2019",
-                "2020",
-                "2021",
-                "2022",
-                "2023",
-                "2024",
-                "2025",
-            ],
-            fontsize=tick_font_size,
+        _draw_total_fit(
+            ax_A,
+            controls,
+            colors[pathogen_idx],
+            dates,
+            period,
+            maxinc,
+            *total,
+            title_font_size,
+            tick_font_size,
         )
-        for label in ax.get_xticklabels():
-            label.set_rotation(45)
-            label.set_horizontalalignment("right")
-            label.set_transform(
-                label.get_transform()
-                + mtransforms.ScaledTranslation(5 / 72.0, 3 / 72.0, fig.dpi_scale_trans)
-            )
-        ax.legend().set_visible(False)
-        ax.tick_params(axis="y", labelsize=tick_font_size)
-        ax.set_ylabel("")
+        _draw_age_fits(
+            axes_B[:, pathogen_idx],
+            controls,
+            pathogen_idx,
+            dates,
+            age_paths,
+            AGE_GROUP_NAMES,
+            AGE_GROUPS,
+            NAG,
+            colors,
+        )
+        _draw_age_susceptibility(
+            axes_C.flat[pathogen_idx],
+            sus_dates,
+            age_susceptibility,
+            AGE_GROUP_NAMES,
+            NAG,
+        )
 
 
 def plot_contact(ax, source: FitSource, points, NAG=7, n_samples=100):
@@ -3481,31 +3661,8 @@ def plot_contact(ax, source: FitSource, points, NAG=7, n_samples=100):
         )
 
 
-def plot_susceptibility(
-    ax,
-    source: FitSource,
-    points,
-    state0,
-    period,
-    AGE_GROUP_NAMES,
-    NAG=7,
-    n_samples=100,
-    load_data=False,
-):
-    """Plot jitted age-specific susceptibility relative to its pre-lockdown peak."""
-    POINTS, STATE0 = points, state0
-    controls = source.controls
-    print(
-        f"Plotting age-specific susceptibility: {controls.pathogen.full_name} "
-        f"({n_samples} samples)",
-        flush=True,
-    )
-    chain = _load_source_chain(source, prefix="")
-    np.random.seed(260604)
-    # choose n_samples random rows from chain
-    random_indices = np.random.choice(chain.shape[0], size=n_samples, replace=False)
-    random_samples = chain[random_indices, :]
-    times = np.asarray(POINTS)
+def _susceptibility_normalizer(points, NAG):
+    times = np.asarray(points)
     lockdown_t = date_to_t("2020-03-19")
     start_index = np.argmax(times > lockdown_t - 5 * 365)
     end_index = np.argmax(times > lockdown_t)
@@ -3518,26 +3675,10 @@ def plot_susceptibility(
         sus = sus / calculate_population_size(solution.ys.T, NAG=NAG)
         return sus / jnp.max(sus[start_index:end_index], axis=0)
 
-    if not load_data:
-        from likelihood import run_simulation
+    return dates, normalized_susceptibility
 
-        def get_solution(x):
-            params = x_to_params(x, controls, NAG=NAG)
-            solution = run_simulation(params, STATE0, int(POINTS[-1]), POINTS, NAG=NAG)
-            return normalized_susceptibility(solution, params)
 
-        susceptibilities = jax.jit(jax.vmap(get_solution))(random_samples)
-    else:
-        solutions = _load_fit_solutions(source, NAG, n_samples)
-
-        def get_cached_susceptibility(x, solution):
-            params = x_to_params(x, controls, NAG=NAG)
-            return normalized_susceptibility(solution, params)
-
-        susceptibilities = jax.jit(jax.vmap(get_cached_susceptibility))(
-            random_samples, solutions
-        )
-    susceptibilities = np.asarray(susceptibilities)
+def _draw_age_susceptibility(ax, dates, susceptibilities, AGE_GROUP_NAMES, NAG):
     colors = colormaps.hsv(-0.02 + np.arange(NAG) / NAG)
     if NAG > 3:
         colors[3] = colormaps.hsv((3 / NAG) + 0.28 / NAG)
@@ -3550,6 +3691,40 @@ def plot_susceptibility(
             alpha=0.01,
             label=AGE_GROUP_NAMES[age_group_idx],
         )
+
+
+def plot_susceptibility(
+    ax,
+    source: FitSource,
+    points,
+    state0,
+    period,
+    AGE_GROUP_NAMES,
+    NAG=7,
+    n_samples=100,
+    load_data=False,
+    betat=None,
+    lhs=None,
+):
+    """Plot jitted age-specific susceptibility relative to its pre-lockdown peak."""
+    print(
+        f"Plotting age-specific susceptibility: {source.controls.pathogen.full_name} "
+        f"({n_samples} samples)",
+        flush=True,
+    )
+    dates, normalized_susceptibility = _susceptibility_normalizer(points, NAG)
+    susceptibilities = _simulate_fit_samples(
+        source,
+        points,
+        state0,
+        NAG,
+        n_samples,
+        lambda solution, params, key, rho: normalized_susceptibility(solution, params),
+        load_data=load_data,
+        betat=betat,
+        lhs=lhs,
+    )
+    _draw_age_susceptibility(ax, dates, susceptibilities, AGE_GROUP_NAMES, NAG)
 
 
 def plot_mcmc_traces(
@@ -5323,116 +5498,102 @@ if __name__ == "__main__":
     # ==========================================
     # Figure 2: Fits and Susceptibility Figure
     # ==========================================
-    sample_size = 100
+    sample_size = 400
     fig = plt.figure(figsize=(6.5, 7), layout="constrained")
     subfigs = fig.subfigures(4, 1, height_ratios=[2.3, 5, 1.15, 0.1])
 
-    import cProfile
-
     axes_A = subfigs[0].subplots(2, 3, sharex=True)
-    cProfile.run(
-        "plot_fits_and_sus(axes_A,sources,POINTS,STATE0,PERIOD,daily_hospitalization_rates,colors,NAG=NAG,n_samples=sample_size,)"
+    axes_B = subfigs[1].subplots(7, 6, sharex=False, sharey=False)
+    axes_C = subfigs[2].subplots(1, 6, sharex=False, sharey=False)
+    plot_figure2_panels(
+        axes_A,
+        axes_B,
+        axes_C,
+        sources,
+        POINTS,
+        STATE0,
+        PERIOD,
+        daily_hospitalization_rates,
+        colors,
+        AGE_GROUP_NAMES,
+        AGE_GROUPS,
+        NAG=NAG,
+        n_samples=sample_size,
+        save_data=True,
     )
-    # subfigs[0].supylabel(
-    #     "Monthly incidence\n(per 100,000)", fontsize=8, x=0.03, va="center", ha="center"
-    # )
+    subfigs[0].supylabel(
+        "Monthly incidence\n(per 100,000)", fontsize=8, x=0.03, va="center", ha="center"
+    )
+    for ax in axes_B[6, :]:
+        ax.set_xticklabels([])
 
-    # axes_B = subfigs[1].subplots(7, 6, sharex=False, sharey=False)
-    # plot_fits(
-    #     axes_B,
-    #     sources,
-    #     POINTS,
-    #     STATE0,
-    #     daily_hospitalization_rates,
-    #     AGE_GROUP_NAMES,
-    #     AGE_GROUPS,
-    #     NAG=NAG,
-    #     n_samples=sample_size,
-    #     load_data=False,
-    #     save_data=True,
-    #     colors=colors,
-    # )
-    # for ax in axes_B[6, :]:
-    #     ax.set_xticklabels([])
+    for ax in axes_C:
+        ax.set_xticks(
+            pd.to_datetime(
+                [
+                    "2016-01-01",
+                    "2017-01-01",
+                    "2018-01-01",
+                    "2019-01-01",
+                    "2020-01-01",
+                    "2021-01-01",
+                    "2022-01-01",
+                    "2023-01-01",
+                    "2024-01-01",
+                    "2025-01-01",
+                ]
+            )
+        )
+        ax.set_xticklabels(
+            ["", "2017", "", "2019", "", "2021", "", "2023", "", "2025"], fontsize=6
+        )
+        ax.tick_params(axis="y", labelsize=6)
+        ax.set_ylim(0.5, 1.5)
+        ax.set_yticks([0.5, 1.0, 1.5])
+        for label in ax.get_xticklabels():
+            label.set_rotation(45)
+            label.set_horizontalalignment("right")
+            label.set_transform(
+                label.get_transform()
+                + mtransforms.ScaledTranslation(5 / 72.0, 3 / 72.0, fig.dpi_scale_trans)
+            )
+    axes_C[0].set_ylabel("Relative\nsusceptibility", fontsize=6)
+    legend_handles = [
+        Patch(facecolor=color, label=name)
+        for name, color in zip(nice_age_group_names, hsv_colors)
+    ]
+    subfigs[3].legend(
+        handles=legend_handles,
+        loc="center",
+        ncol=len(nice_age_group_names),
+        fontsize=6,
+        frameon=False,
+        handletextpad=0.4,
+        columnspacing=1.2,
+    )
+    # label panels A, B, C
+    axes_A[0, 0].text(
+        -0.35,
+        1.15,
+        "A",
+        transform=axes_A[0, 0].transAxes,
+        fontsize=16,
+        fontweight="bold",
+    )
+    axes_B[0, 0].text(
+        -0.7,
+        1.15,
+        "B",
+        transform=axes_B[0, 0].transAxes,
+        fontsize=16,
+        fontweight="bold",
+    )
+    axes_C[0].text(
+        -0.7, 1.15, "C", transform=axes_C[0].transAxes, fontsize=16, fontweight="bold"
+    )
 
-    # axes_C = subfigs[2].subplots(1, 6, sharex=False, sharey=False)
-    # for source, ax in zip(sources, axes_C):
-    #     plot_susceptibility(
-    #         ax,
-    #         source,
-    #         POINTS,
-    #         STATE0,
-    #         PERIOD,
-    #         AGE_GROUP_NAMES,
-    #         NAG=NAG,
-    #         n_samples=sample_size,
-    #     )
-    #     ax.set_xticks(
-    #         pd.to_datetime(
-    #             [
-    #                 "2016-01-01",
-    #                 "2017-01-01",
-    #                 "2018-01-01",
-    #                 "2019-01-01",
-    #                 "2020-01-01",
-    #                 "2021-01-01",
-    #                 "2022-01-01",
-    #                 "2023-01-01",
-    #                 "2024-01-01",
-    #                 "2025-01-01",
-    #             ]
-    #         )
-    #     )
-    #     ax.set_xticklabels(
-    #         ["", "2017", "", "2019", "", "2021", "", "2023", "", "2025"], fontsize=6
-    #     )
-    #     ax.tick_params(axis="y", labelsize=6)
-    #     ax.set_ylim(0.5, 1.5)
-    #     ax.set_yticks([0.5, 1.0, 1.5])
-    #     for label in ax.get_xticklabels():
-    #         label.set_rotation(45)
-    #         label.set_horizontalalignment("right")
-    #         label.set_transform(
-    #             label.get_transform()
-    #             + mtransforms.ScaledTranslation(5 / 72.0, 3 / 72.0, fig.dpi_scale_trans)
-    #         )
-    # axes_C[0].set_ylabel("Relative\nsusceptibility", fontsize=6)
-    # legend_handles = [
-    #     Patch(facecolor=color, label=name)
-    #     for name, color in zip(nice_age_group_names, hsv_colors)
-    # ]
-    # subfigs[3].legend(
-    #     handles=legend_handles,
-    #     loc="center",
-    #     ncol=len(nice_age_group_names),
-    #     fontsize=6,
-    #     frameon=False,
-    #     handletextpad=0.4,
-    #     columnspacing=1.2,
-    # )
-    # # label panels A, B, C
-    # axes_A[0, 0].text(
-    #     -0.35,
-    #     1.15,
-    #     "A",
-    #     transform=axes_A[0, 0].transAxes,
-    #     fontsize=16,
-    #     fontweight="bold",
-    # )
-    # axes_B[0, 0].text(
-    #     -0.7,
-    #     1.15,
-    #     "B",
-    #     transform=axes_B[0, 0].transAxes,
-    #     fontsize=16,
-    #     fontweight="bold",
-    # )
-    # axes_C[0].text(
-    #     -0.7, 1.15, "C", transform=axes_C[0].transAxes, fontsize=16, fontweight="bold"
-    # )
-
-    # plt.savefig("Figures/Figure2.pdf", dpi=500, bbox_inches="tight")
-    # plt.close()
+    plt.savefig("Figures/Figure2.pdf", dpi=500, bbox_inches="tight")
+    plt.close()
 
     # # ==========================================
     # # Figure 3: WAIFW and age susceptibility
