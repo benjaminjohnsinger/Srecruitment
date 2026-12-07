@@ -1,6 +1,7 @@
 module reset
-module --ignore_cache load Core/GCCcore/14.3.0 Core/OpenSSL/3
-module load Compiler/GCCcore/14.3.0/Python/3.13.5
+module unuse /modules/modules/all
+module use /modules/modules/all/Core
+module load GCCcore/14.3.0 OpenSSL/3 Python/3.13.5
 
 export PIP_CACHE_DIR=/tmp/$USER/pip-cache
 python -m venv ~/Srecruitment/jax_env
