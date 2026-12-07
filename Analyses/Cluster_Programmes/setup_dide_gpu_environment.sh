@@ -1,4 +1,8 @@
-module load Compiler/GCCcore/13.2.0/Python/3.11.5
+module purge
+module load GCCcore/14.3.0
+module load Compiler/GCCcore/14.3.0/Python/3.13.5
+
+export PIP_CACHE_DIR=/tmp/$USER/pip-cache
 python -m venv ~/Srecruitment/jax_env
 source ~/Srecruitment/jax_env/bin/activate
 
