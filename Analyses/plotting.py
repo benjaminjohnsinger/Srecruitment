@@ -2,6 +2,7 @@
 ## BJS September 2024
 
 import re
+from dataclasses import replace
 
 import corner
 import emcee
@@ -16,6 +17,7 @@ import scipy as sp
 from diffrax import Dopri5, ODETerm, PIDController, SaveAt, diffeqsolve
 from matplotlib import cm as colormaps
 from matplotlib import ticker
+from control_parameters import ControlParameters, FitSource, FitSourceSet
 from utils import (
     calculate_population_size,
     calculate_R0_from_values,
@@ -53,6 +55,30 @@ def _draw_test_positives(n_tests, p, overdispersion):
             p[interior] * concentration, (1 - p[interior]) * concentration
         )
     return np.random.binomial(n_tests, p)
+
+
+def _load_source_chain(source: FitSource, *, betat=None, lhs=None, **kwargs):
+    betat = source.betat if betat is None else betat
+    lhs = source.lhs if lhs is None else lhs
+    chain = load_mcmc_chain(
+        source.controls, source.seed, prune=source.prune, just_chain=True,
+        betat=betat, lhs=lhs, **kwargs,
+    )
+    if chain is None or chain.ndim != 2 or not len(chain):
+        raise ValueError(
+            f"No usable MCMC samples for {source.controls.pathogen.full_name} "
+            f"(seed={source.seed}, prune={source.prune}, betat={betat}, lhs={lhs})."
+        )
+    return chain
+
+
+def _fit_sample_path(source: FitSource, NAG, n_samples):
+    pathogen, lockdown, option1, option2 = source.controls.legacy_options()
+    return (
+        f"Data/Processed/fit_samples_{pathogen}_{lockdown}_{option1}_{option2}_"
+        f"{source.seed}_prune{source.prune}_betat{int(source.betat)}_"
+        f"lhs{int(source.lhs)}_NAG{NAG}_n{n_samples}.npy"
+    )
 
 
 def lockdown_incidence_plot(
@@ -438,34 +464,20 @@ def lockdown_incidence_plot(
 
 
 def plot_rsv_exponential_lockdown_median(
+    source: FitSource,
     output_path="Figures/RSV_ExponentialODipp25_median_2020-2023.png",
 ):
     from pathlib import Path
 
     import matplotlib.dates as mdates
 
-    pathogen = "RSV"
-    lockdown = "ExponentialODipp25"
-    option1 = "dedupsac"
-    option2 = "maxagep028"
-    seed = 260612
     nag = 7
 
-    chain = load_mcmc_chain(
-        pathogen, seed, lockdown, option1, option2, just_chain=True, betat=True
-    )
-    if chain is None:
-        raise FileNotFoundError(
-            f"No fitted parameter chain found for {pathogen} {lockdown} "
-            f"{option1} {option2} seed {seed}."
-        )
+    chain = _load_source_chain(source)
     median = np.median(chain, axis=0)
     model_params, contact_multiplier = x_to_params(
         jnp.asarray(median),
-        pathogen,
-        lockdown,
-        option1,
-        option2,
+        source.controls,
         NAG=nag,
         import_multiplier=1e-9,
         coupling_scale=1.0,
@@ -896,7 +908,18 @@ def kpsc_proportion_positive_incidence_plot(
     sac=True,
     mask=[3135, 3288],
     zorder=3,
+    improved_covid_exclusion=False,
 ):
+    from control_parameters import ControlParameters
+
+    if isinstance(pathogen, ControlParameters):
+        controls = pathogen
+        pathogen = controls.pathogen.full_name
+        dedup = controls.deduplicate
+        sac = controls.school_age_children
+        improved_covid_exclusion = controls.improved_covid_exclusion
+        if improved_covid_exclusion:
+            hosp = True
     NAG = len(AGE_GROUP_NAMES) if AGE_GROUP_NAMES is not None else 7
     incidence = calculate_proportion_positive_incidence(
         pathogen,
@@ -911,6 +934,7 @@ def kpsc_proportion_positive_incidence_plot(
         detrend=detrend,
         dedup=dedup,
         sac=sac,
+        improved_covid_exclusion=improved_covid_exclusion,
     )
     incidence *= factor
 
@@ -1241,7 +1265,7 @@ def season_sizes(cases):
     return pd.DataFrame(season_cumulative)
 
 
-def season_plot(ax, pathogen, incidence=True, relative=False, filter=True):
+def season_plot(ax, pathogen, incidence=True, relative=False, filter=True, NAG=7):
     proportional_incidence = calculate_proportion_positive_incidence(
         pathogen,
         aggregation="YS-OCT",
@@ -1301,7 +1325,7 @@ def season_plot(ax, pathogen, incidence=True, relative=False, filter=True):
     ax.set_ylim(0, 1)
 
 
-def plot_relative_age_incidence(ax, pathogen, group_names=None, aggregation="YS-OCT"):
+def plot_relative_age_incidence(ax, pathogen, group_names=None, aggregation="YS-OCT", NAG=7):
     proportional_incidence, lower_ci, upper_ci = (
         calculate_proportion_positive_incidence(
             pathogen,
@@ -1487,14 +1511,9 @@ def calculate_infection_matrices_from_solution(
 
 
 def get_infection_matrix(
-    pathogen,
-    seed,
-    lockdown,
-    option1,
-    option2,
+    source: FitSource,
     NAG,
     census_age_pop,
-    prune=None,
     samples=None,
     hospitalizations=False,
     prefix="",
@@ -1515,23 +1534,21 @@ def get_infection_matrix(
 
     if samples is None:
         _, x, _ = load_optimization_results(
-            prefix, pathogen, seed, lockdown, option1, option2
+            prefix, source.controls, source.seed
         )
-        params = x_to_params(x, pathogen, lockdown, option1, option2, NAG=NAG)
+        params = x_to_params(x, source.controls, NAG=NAG)
         solution = run_simulation(params, STATE0, int(POINTS[-1]), POINTS, NAG=NAG)
         age_matrices = calculate_infection_matrices_from_solution(
             solution, params, NAG=NAG, hospitalizations=hospitalizations
         )
         return age_matrices[..., 0], age_matrices[..., 1]
     else:
-        _, chain, _ = load_mcmc_chain(
-            pathogen, seed, lockdown, option1, option2, prune=prune, prefix=prefix
-        )
+        chain = _load_source_chain(source, prefix=prefix)
         random_indices = np.random.choice(chain.shape[0], size=samples, replace=False)
         random_samples = chain[random_indices, :]
 
         def get_matrix(x):
-            params = x_to_params(x, pathogen, lockdown, option1, option2, NAG=NAG)
+            params = x_to_params(x, source.controls, NAG=NAG)
             solution = run_simulation(params, STATE0, int(POINTS[-1]), POINTS, NAG=NAG)
             return calculate_infection_matrices_from_solution(
                 solution, params, NAG=NAG, hospitalizations=hospitalizations
@@ -1543,11 +1560,7 @@ def get_infection_matrix(
 
 def plot_infection_matrix(
     ax,
-    pathogen=None,
-    seed=None,
-    lockdown=None,
-    option1=None,
-    option2=None,
+    source: FitSource | None = None,
     NAG=None,
     age_group_names=None,
     census_age_pop=None,
@@ -1556,12 +1569,10 @@ def plot_infection_matrix(
     matrix=None,
 ):
     if matrix is None:
+        if source is None:
+            raise ValueError("source is required when matrix is not provided")
         age_infections_matrix, _ = get_infection_matrix(
-            pathogen,
-            seed,
-            lockdown,
-            option1,
-            option2,
+            source,
             NAG,
             census_age_pop,
             hospitalizations=hospitalizations,
@@ -1717,31 +1728,21 @@ def plot_infections_versus(
 
 
 def get_age_susceptibility_over_time(
-    pathogens, seeds, lockdown, option1, option2s, pruners, n_samples=400
+    sources: FitSourceSet, points, state0, NAG, n_samples=400
 ):
-    n_samples = 400
-    age_sus = np.zeros((len(pathogens), len(AGE_GROUP_NAMES), 3, n_samples))
+    POINTS, STATE0 = points, state0
+    age_sus = np.zeros((len(sources), NAG, 3, n_samples))
 
-    for i, pathogen, seed, option2, prune in zip(
-        range(6), pathogens, seeds, option2s, pruners
-    ):
+    for i, source in enumerate(sources):
+        pathogen = source.controls.pathogen.full_name
         print(pathogen)
-        chain = load_mcmc_chain(
-            pathogen,
-            seed,
-            lockdown,
-            option1,
-            option2,
-            just_chain=True,
-            prune=prune,
-            prefix="",
-        )
+        chain = _load_source_chain(source, prefix="")
         sampled_indices = np.random.choice(len(chain), n_samples, replace=False)
         sampled_xs = chain[sampled_indices, :]
         from likelihood import run_simulation
 
         def get_sus(x):
-            params = x_to_params(x, pathogen, lockdown, option1, option2, NAG=NAG)
+            params = x_to_params(x, source.controls, NAG=NAG)
             solution = run_simulation(params, STATE0, int(POINTS[-1]), POINTS, NAG=NAG)
             values = solution.ys.T[1:].reshape((2 * N_S + 1, NAG, -1))
             age_pop = jnp.sum(values[: 2 * N_S], axis=0)
@@ -1770,7 +1771,7 @@ def get_age_susceptibility_over_time(
     return medians_and_cis
 
 
-def plot_age_susceptibilty(ax, medians_and_cis):
+def plot_age_susceptibilty(ax, medians_and_cis, AGE_GROUP_NAMES):
     pre_median, pre_lower, pre_upper = medians_and_cis[:, :, 0]
     mid_median, mid_lower, mid_upper = medians_and_cis[:, :, 1]
     post_median, post_lower, post_upper = medians_and_cis[:, :, 2]
@@ -1843,16 +1844,13 @@ def add_panel_label(ax, text, fig, x_fig=0.01, y_ax=1.1):
 
 def plot_age_figure(
     fig,
-    pathogens,
+    sources: FitSourceSet,
     colors,
-    option1,
-    option2s,
-    pruners,
-    seeds,
-    lockdown,
     NAG,
     CENSUS_AGE_POP,
     AGE_GROUP_NAMES,
+    points,
+    state0,
     logD=False,
     age_adjusted=False,
     samples=100,
@@ -1860,6 +1858,8 @@ def plot_age_figure(
     save_data=False,
     load_data=False,
 ):
+    sources.validate_distinct_pathogens()
+    pathogens = [source.controls.pathogen.full_name for source in sources]
     gs_main = fig.add_gridspec(3, 1, height_ratios=[2.3, 1.75, 1.0], hspace=0.05)
     # 1. Add a 4-column container: [Left Spacer, Heatmap Grid, Colorbar Column, Right Spacer]
     gs_top_container = gs_main[0].subgridspec(
@@ -1896,29 +1896,19 @@ def plot_age_figure(
         hosp_matrices = {}
         sampled_matrices = {}
         sampled_hosp_matrices = {}
-        for pi, (pathogen, option2, seed) in enumerate(zip(pathogens, option2s, seeds)):
+        for source, pathogen in zip(sources, pathogens):
             matrices[pathogen], hosp_matrices[pathogen] = get_infection_matrix(
-                pathogen,
-                seed,
-                lockdown,
-                option1,
-                option2,
+                source,
                 NAG,
                 CENSUS_AGE_POP,
-                prune=pruners[pi],
                 hospitalizations=False,
                 prefix="emcee_",
             )
             sampled_matrices[pathogen], sampled_hosp_matrices[pathogen] = (
                 get_infection_matrix(
-                    pathogen,
-                    seed,
-                    lockdown,
-                    option1,
-                    option2,
+                    source,
                     NAG,
                     CENSUS_AGE_POP,
-                    prune=pruners[pi],
                     hospitalizations=False,
                     samples=samples,
                     prefix=prefix,
@@ -1933,19 +1923,11 @@ def plot_age_figure(
                 sampled_hosp_matrices=sampled_hosp_matrices,
             )
     else:
-        matrices = {}
-        hosp_matrices = {}
-        sampled_matrices = {}
-        sampled_hosp_matrices = {}
-        for pi, (pathogen, option2, seed) in enumerate(zip(pathogens, option2s, seeds)):
-            data = np.load("age_figure_data.npz", allow_pickle=True)
-            matrices = data["matrices"].item()
-            hosp_matrices = data["hosp_matrices"].item()
-            sampled_matrices = data["sampled_matrices"].item()
-            sampled_hosp_matrices = data["sampled_hosp_matrices"].item()
-            break
+        data = np.load("age_figure_data.npz", allow_pickle=True)
+        matrices = data["matrices"].item()
+        sampled_matrices = data["sampled_matrices"].item()
     full_medians_and_cis = get_age_susceptibility_over_time(
-        pathogens, seeds, lockdown, option1, option2s, pruners, n_samples=samples
+        sources, points, state0, NAG, n_samples=samples
     )
     for pi, pathogen in enumerate(pathogens):
         normalized_age_infections_matrix = matrices[pathogen] / CENSUS_AGE_POP[:, None]
@@ -1957,7 +1939,7 @@ def plot_age_figure(
         )
         ax_top[pi // 3, pi % 3].set_title(nice_names.get(pathogen, pathogen))
         ax_top[1, 1].set_xlabel("Transmitting age group", fontsize=9)
-        plot_age_susceptibilty(ax_mid[pi // 3, pi % 3], full_medians_and_cis[:, pi])
+        plot_age_susceptibilty(ax_mid[pi // 3, pi % 3], full_medians_and_cis[:, pi], AGE_GROUP_NAMES)
         ax_mid[pi // 3, pi % 3].set_title(nice_names.get(pathogen, pathogen))
     ax_mid[0, 0].set_ylim([-0.1, 1.1])
     ax_mid[0, 0].set_yticks([0, 0.2, 0.4, 0.6, 0.8, 1])
@@ -2543,7 +2525,8 @@ def plot_FluNet(ax, pathogen, country, color="k", linewidth=1, flag_exclusions=F
             )
 
 
-def plot_FluNet_chunk(axes, countries_chunk):
+def plot_FluNet_chunk(axes, countries_chunk, flunet_pathogens):
+    fig = axes.flat[0].figure
     for ci, country in enumerate(countries_chunk):
         for pi, pathogen in enumerate(flunet_pathogens):
             plot_FluNet(axes[ci, pi], pathogen, country, flag_exclusions=True)
@@ -2727,7 +2710,7 @@ def plot_alternative_suppression(fig, pathogens, colors):
     fig.text(0.64, 0.5, "D", fontsize=16, fontweight="bold", va="top", ha="left")
 
 
-def plot_suppression_durations(fig, pathogens, countries, colors):
+def plot_suppression_durations(fig, pathogens, countries, colors, AGE_GROUP_NAMES):
     gs = fig.add_gridspec(9, 6, height_ratios=[1, 1, 0.1, 0.9, 0.9, 0.9, 0.9, 0.9, 3])
 
     # KPSC plots in top row (row 0)
@@ -3020,17 +3003,22 @@ def plot_suppression_durations(fig, pathogens, countries, colors):
 nice_age_group_names = ["<3m", "3–11m", "1–4y", "5–17y", "18–49y", "50–64y", "≥65y"]
 
 
-def plot_fits(axes, n_samples=100, save_data=False, load_data=False, colors=None):
+def plot_fits(
+    axes, sources: FitSourceSet, points, state0, daily_hospitalization_rates,
+    AGE_GROUP_NAMES, AGE_GROUPS, NAG=7, n_samples=100, save_data=False,
+    load_data=False, colors=None,
+):
+    sources.validate_shared("deduplicate", "improved_covid_exclusion", "school_age_children")
+    POINTS, STATE0 = points, state0
+    fig = axes.flat[0].figure
     aggregation = "MS"
     agg_factor = 30.44
     factor = 100000
-    for pathogen_idx in range(len(pathogens)):
+    for pathogen_idx, source in enumerate(sources):
         ax = axes[:, pathogen_idx]
-        pathogen, option2, seed = (
-            pathogens[pathogen_idx],
-            option2s[pathogen_idx],
-            seeds[pathogen_idx],
-        )
+        controls = source.controls
+        pathogen = controls.pathogen.full_name
+        option1 = controls.option1
         cs = [colors[pathogen_idx]] * NAG if colors is not None else hsv_colors
         _, _, _, p_time_to_obs, data_full = pathogen_parameters(
             pathogen,
@@ -3038,18 +3026,11 @@ def plot_fits(axes, n_samples=100, save_data=False, load_data=False, colors=None
             incidence_data=False,
             hosp=True,
             NAG=NAG,
-            dedup=True,
+            dedup=("dedup" in option1),
+            sac=("sac" in option1),
+            improved_covid_exclusion=("cvx" in option1),
         )
-        chain = load_mcmc_chain(
-            pathogen,
-            seed,
-            lockdown,
-            option1,
-            option2,
-            just_chain=True,
-            prune=pruners[pathogen_idx],
-            prefix="",
-        )
+        chain = _load_source_chain(source, prefix="")
         np.random.seed(260604)
         # choose n_samples random rows from chain
         random_indices = np.random.choice(chain.shape[0], size=n_samples, replace=False)
@@ -3058,7 +3039,7 @@ def plot_fits(axes, n_samples=100, save_data=False, load_data=False, colors=None
             from likelihood import run_simulation
 
             def get_solution(x):
-                params = x_to_params(x, pathogen, lockdown, option1, option2, NAG=NAG)
+                params = x_to_params(x, controls, NAG=NAG)
                 solution = run_simulation(
                     params, STATE0, int(POINTS[-1]), POINTS, NAG=NAG
                 )
@@ -3066,18 +3047,15 @@ def plot_fits(axes, n_samples=100, save_data=False, load_data=False, colors=None
 
             solutions = jax.jit(jax.vmap(get_solution))(random_samples)
         else:
-            solutions = np.load(
-                "Data/Processed/fit_samples_" + pathogen + option2 + str(seed) + ".npy",
-                allow_pickle=True,
-            )
+            solutions = np.load(_fit_sample_path(source, NAG, n_samples), allow_pickle=True)
         if save_data:
             np.save(
-                "Data/Processed/fit_samples_" + pathogen + option2 + str(seed) + ".npy",
+                _fit_sample_path(source, NAG, n_samples),
                 jax.tree_util.tree_map(np.array, solutions),
             )
         for sample_i in range(n_samples):
             print(
-                f"Pathogen {pathogen_idx + 1}/{len(pathogens)}: {pathogen}, sample {sample_i + 1}/{n_samples}",
+                f"Pathogen {pathogen_idx + 1}/{len(sources)}: {pathogen}, sample {sample_i + 1}/{n_samples}",
                 end="\r",
             )
             if load_data:
@@ -3124,7 +3102,9 @@ def plot_fits(axes, n_samples=100, save_data=False, load_data=False, colors=None
                 definition="",
                 label="Data",
                 hosp=True,
-                dedup=True,
+                dedup=("dedup" in option1),
+                sac=("sac" in option1),
+                improved_covid_exclusion=("cvx" in option1),
                 title="",
                 color="k",
                 linewidth=0.5,
@@ -3184,23 +3164,20 @@ def plot_fits(axes, n_samples=100, save_data=False, load_data=False, colors=None
 
 
 def plot_fits_and_sus(
-    axes, n_samples=100, title_font_size=8, tick_font_size=8, betat=False, lhs=False
+    axes, sources: FitSourceSet, points, state0, period, daily_hospitalization_rates,
+    colors, NAG=7, n_samples=100, title_font_size=8, tick_font_size=8,
+    betat=None, lhs=None,
 ):
+    sources.validate_shared("deduplicate", "improved_covid_exclusion", "school_age_children")
+    POINTS, STATE0, PERIOD = points, state0, period
+    fig = np.asarray(axes).flat[0].figure
     aggregation = "MS"
     agg_factor = 30.44
     factor = 100000
-    for pathogen_idx in range(len(pathogens)):
-        if axes.ndim > 1:
-            ax = axes.flatten()[pathogen_idx]
-        elif axes.ndim == 1:
-            ax = axes[pathogen_idx]
-        else:
-            ax = axes
-        pathogen, option2, seed = (
-            pathogens[pathogen_idx],
-            option2s[pathogen_idx],
-            seeds[pathogen_idx],
-        )
+    for pathogen_idx, source in enumerate(sources):
+        ax = np.asarray(axes).flat[pathogen_idx]
+        controls = source.controls
+        pathogen, option1 = controls.pathogen.full_name, controls.option1
         maxinc = kpsc_proportion_positive_incidence_plot(
             ax,
             pathogen=pathogen,
@@ -3210,7 +3187,9 @@ def plot_fits_and_sus(
             definition="",
             label="Data",
             hosp=True,
-            dedup=True,
+            dedup=("dedup" in option1),
+            sac=("sac" in option1),
+            improved_covid_exclusion=("cvx" in option1),
             title="",
             color="k",
             linewidth=1,
@@ -3222,30 +3201,21 @@ def plot_fits_and_sus(
             incidence_data=False,
             hosp=True,
             NAG=NAG,
-            dedup=True,
+            dedup=("dedup" in option1),
+            sac=("sac" in option1),
+            improved_covid_exclusion=("cvx" in option1),
         )
-        chain = load_mcmc_chain(
-            pathogen,
-            seed,
-            lockdown,
-            option1,
-            option2,
-            just_chain=True,
-            prune=pruners[pathogen_idx],
-            prefix="",
-            betat=betat,
-            lhs=lhs,
-        )
+        chain = _load_source_chain(source, prefix="", betat=betat, lhs=lhs)
         np.random.seed(260604)
         # choose n_samples random rows from chain
         random_indices = np.random.choice(chain.shape[0], size=n_samples, replace=False)
         random_samples = chain[random_indices, :]
         from likelihood import run_simulation
 
-        x_to_params(random_samples[0], pathogen, lockdown, option1, option2, NAG=NAG)
+        x_to_params(random_samples[0], controls, NAG=NAG)
 
         def get_solution(x):
-            params = x_to_params(x, pathogen, lockdown, option1, option2, NAG=NAG)
+            params = x_to_params(x, controls, NAG=NAG)
             solution = run_simulation(params, STATE0, int(POINTS[-1]), POINTS, NAG=NAG)
             return solution
 
@@ -3255,7 +3225,7 @@ def plot_fits_and_sus(
         maxis = np.zeros(n_samples)
         for sample_i in range(n_samples):
             print(
-                f"Pathogen {pathogen_idx + 1}/{len(pathogens)}: {pathogen}, sample {sample_i + 1}/{n_samples}",
+                f"Pathogen {pathogen_idx + 1}/{len(sources)}: {pathogen}, sample {sample_i + 1}/{n_samples}",
                 end="\r",
             )
             solution = jax.tree_util.tree_map(lambda x: x[sample_i], solutions)
@@ -3285,11 +3255,9 @@ def plot_fits_and_sus(
         print("\n", end="\r")
         mymax = np.maximum(maxi, maxinc)
         for sample_i in range(n_samples):
-            params = x_to_params(
-                random_samples[sample_i], pathogen, lockdown, option1, option2, NAG=NAG
-            )
+            params = x_to_params(random_samples[sample_i], controls, NAG=NAG)
             print(
-                f"Pathogen {pathogen_idx + 1}/{len(pathogens)}: {pathogen}, sample {sample_i + 1}/{n_samples}",
+                f"Pathogen {pathogen_idx + 1}/{len(sources)}: {pathogen}, sample {sample_i + 1}/{n_samples}",
                 end="\r",
             )
             solution = jax.tree_util.tree_map(lambda x: x[sample_i], solutions)
@@ -3343,20 +3311,10 @@ def plot_fits_and_sus(
         ax.set_ylabel("")
 
 
-def plot_contact(ax, pathogen, option2, prune, seed, n_samples=100):
-    chain = load_mcmc_chain(
-        pathogen,
-        seed,
-        lockdown,
-        option1,
-        option2,
-        just_chain=True,
-        prune=prune,
-        prefix="",
-    )
-    param_names, _ = parameters_names_bounds(
-        pathogen, lockdown, option1, option2, NAG=NAG
-    )
+def plot_contact(ax, source: FitSource, points, NAG=7, n_samples=100):
+    POINTS = points
+    chain = _load_source_chain(source, prefix="")
+    param_names, _ = parameters_names_bounds(source.controls, NAG=NAG)
     seasonality_idx = param_names.index("SEASONALITY")
     offset_idx = param_names.index("OFFSET")
     np.random.seed(260619)
@@ -3366,7 +3324,7 @@ def plot_contact(ax, pathogen, option2, prune, seed, n_samples=100):
 
     def get_forcing_and_cntct(x):
         _, cntct = x_to_params(
-            x, pathogen, lockdown, option1, option2, NAG=NAG, return_contact=True
+            x, source.controls, NAG=NAG, return_contact=True
         )
         seasonality = x[seasonality_idx]
         offset = x[offset_idx]
@@ -3385,36 +3343,24 @@ def plot_contact(ax, pathogen, option2, prune, seed, n_samples=100):
 
 
 def plot_susceptibility(
-    ax, pathogen, option2, prune, seed, n_samples=100, load_data=False
+    ax, source: FitSource, points, state0, period, AGE_GROUP_NAMES, NAG=7,
+    n_samples=100, load_data=False,
 ):
-    chain = load_mcmc_chain(
-        pathogen,
-        seed,
-        lockdown,
-        option1,
-        option2,
-        just_chain=True,
-        prune=prune,
-        prefix="",
-    )
+    POINTS, STATE0, PERIOD = points, state0, period
+    controls = source.controls
+    pathogen, option2, seed = controls.pathogen.full_name, controls.option2, source.seed
+    option1 = controls.option1
     _, _, _, p_time_to_obs, data_full = pathogen_parameters(
         pathogen,
         import_multiplier=1e-9,
         incidence_data=False,
         hosp=True,
         NAG=NAG,
-        dedup=True,
+        dedup=("dedup" in option1),
+        sac=("sac" in option1),
+        improved_covid_exclusion=("cvx" in option1),
     )
-    chain = load_mcmc_chain(
-        pathogen,
-        seed,
-        lockdown,
-        option1,
-        option2,
-        just_chain=True,
-        prune=prune,
-        prefix="",
-    )
+    chain = _load_source_chain(source, prefix="")
     np.random.seed(260604)
     # choose n_samples random rows from chain
     random_indices = np.random.choice(chain.shape[0], size=n_samples, replace=False)
@@ -3423,16 +3369,13 @@ def plot_susceptibility(
         from likelihood import run_simulation
 
         def get_solution(x):
-            params = x_to_params(x, pathogen, lockdown, option1, option2, NAG=NAG)
+            params = x_to_params(x, controls, NAG=NAG)
             solution = run_simulation(params, STATE0, int(POINTS[-1]), POINTS, NAG=NAG)
             return solution
 
         solutions = jax.jit(jax.vmap(get_solution))(random_samples)
     else:
-        solutions = np.load(
-            "Data/Processed/fit_samples_" + pathogen + option2 + str(seed) + ".npy",
-            allow_pickle=True,
-        )
+        solutions = np.load(_fit_sample_path(source, NAG, n_samples), allow_pickle=True)
     for sample_i in range(n_samples):
         print(
             f"Plotting susceptibility sample {sample_i + 1}/{n_samples} for {pathogen} {option2} seed {seed}",
@@ -3442,9 +3385,7 @@ def plot_susceptibility(
             solution = solutions[sample_i]
         else:
             solution = jax.tree_util.tree_map(lambda x: x[sample_i], solutions)
-        params = x_to_params(
-            random_samples[sample_i], pathogen, lockdown, option1, option2, NAG=NAG
-        )
+        params = x_to_params(random_samples[sample_i], controls, NAG=NAG)
         lockdown_susceptibility_plot(
             ax,
             STATE0,
@@ -3466,33 +3407,17 @@ def plot_susceptibility(
 
 def plot_mcmc_traces(
     axes,
-    pathogen,
-    lockdown,
-    option1,
-    option2,
-    seed,
+    source: FitSource,
+    NAG=7,
     n_walkers=32,
-    prune=0,
     plotted_prune=0,
     annotate=True,
-    betat=False,
+    betat=None,
 ):
-    chain = load_mcmc_chain(
-        pathogen,
-        seed,
-        lockdown,
-        option1,
-        option2,
-        just_chain=True,
-        prune=plotted_prune,
-        prefix="",
-        betat=betat,
-    )
-    param_names, _ = parameters_names_bounds(
-        pathogen, lockdown, option1, option2, NAG=NAG
-    )
+    chain = _load_source_chain(replace(source, prune=plotted_prune), prefix="", betat=betat)
+    param_names, _ = parameters_names_bounds(source.controls, NAG=NAG)
     n_params = len(param_names)
-    further_prune = prune - plotted_prune
+    further_prune = source.prune - plotted_prune
     if annotate:
         n_iterations = chain.shape[0] // n_walkers
         chain_3d = chain.reshape(n_iterations, n_walkers, n_params)
@@ -3519,22 +3444,13 @@ def plot_mcmc_traces(
 
 
 def plot_mcmc_corner(
-    pathogen, lockdown, option1, option2, seed, filename=None, prune=0, betat=False
+    source: FitSource, filename=None, NAG=7, betat=None
 ):
-    chain = load_mcmc_chain(
-        pathogen,
-        seed,
-        lockdown,
-        option1,
-        option2,
-        just_chain=True,
-        prune=prune,
-        prefix="",
-        betat=betat,
-    )
-    param_names, _ = parameters_names_bounds(
-        pathogen, lockdown, option1, option2, NAG=NAG
-    )
+    controls = source.controls
+    pathogen, lockdown, option1, option2 = controls.legacy_options()
+    seed = source.seed
+    chain = _load_source_chain(source, prefix="", betat=betat)
+    param_names, _ = parameters_names_bounds(controls, NAG=NAG)
     n_params = len(param_names)
     fig = plt.figure(figsize=(6.5, 6.5))
     labels = [math_names.get(name, name) for name in param_names]
@@ -3594,25 +3510,15 @@ def get_srel1_from_constrained_immunity(
 
 
 def plot_r0_vs_first_immunity(
-    axes, pathogen, option2, seed, color, r0_base=15.24, prune=0, n_samples=10000
+    axes, source: FitSource, color, r0_base=15.24, NAG=7, n_samples=10000
 ):
-    chain = load_mcmc_chain(
-        pathogen,
-        seed,
-        lockdown,
-        option1,
-        option2,
-        just_chain=True,
-        prune=prune,
-        prefix="",
-    )
+    pathogen = source.controls.pathogen.full_name
+    chain = _load_source_chain(source, prefix="")
     # randomly sample n_samples rows from chain
     np.random.seed(260604)
     random_indices = np.random.choice(chain.shape[0], size=n_samples, replace=False)
     chain = chain[random_indices, :]
-    param_names, _ = parameters_names_bounds(
-        pathogen, lockdown, option1, option2, NAG=NAG
-    )
+    param_names, _ = parameters_names_bounds(source.controls, NAG=NAG)
     beta_idx = param_names.index("BETA")
     beta_values = chain[:, beta_idx]
     if "Influenza" in pathogen:
@@ -3643,25 +3549,18 @@ def plot_r0_vs_first_immunity(
 
 def plot_r0_vs_population_immunity(
     axes,
-    pathogen,
-    option2,
-    seed,
+    source: FitSource,
     color,
+    points,
+    state0,
     r0_base=15.24,
-    prune=0,
+    NAG=7,
     n_samples=400,
     summary="mean",
 ):
-    chain = load_mcmc_chain(
-        pathogen,
-        seed,
-        lockdown,
-        option1,
-        option2,
-        just_chain=True,
-        prune=prune,
-        prefix="",
-    )
+    POINTS, STATE0 = points, state0
+    pathogen = source.controls.pathogen.full_name
+    chain = _load_source_chain(source, prefix="")
     np.random.seed(260604)
     # choose n_samples random rows from chain
     random_indices = np.random.choice(chain.shape[0], size=n_samples, replace=False)
@@ -3671,7 +3570,7 @@ def plot_r0_vs_population_immunity(
     t_key = date_to_t("2020-01-01")
 
     def run_sims(x):
-        params = x_to_params(x, pathogen, lockdown, option1, option2, NAG=NAG)
+        params = x_to_params(x, source.controls, NAG=NAG)
         solution = run_simulation(params, STATE0, int(POINTS[-1]), POINTS, NAG=NAG)
         values = solution.ys.T
         pop_size_by_age = calculate_population_size(values, NAG=NAG)
@@ -3814,16 +3713,17 @@ def plot_odr_best_fit(
 
 def plot_heatmaps_and_best_fit(
     fig,
-    pathogens,
-    option2s,
-    pruners,
-    seeds,
+    sources: FitSourceSet,
     colors,
     run_save_path,
     good_simulations,
     r0_base,
+    NAG=7,
     fit_line=True,
 ):
+    from sim_grid import generate_2d_heatmap_plot
+
+    sources.validate_distinct_pathogens()
     gs = fig.add_gridspec(2, 3, height_ratios=[1, 1], hspace=0.6)
     fit_ax = fig.add_subplot(gs[0, :])
     axes_hm = [fig.add_subplot(gs[1, i]) for i in range(3)]
@@ -3886,12 +3786,11 @@ def plot_heatmaps_and_best_fit(
 
     r0_values_by_pathogen = {}
     immunity_values_by_pathogen = {}
-    for pathogen, option2, prune, seed, color in zip(
-        pathogens, option2s, pruners, seeds, colors
-    ):
+    for source, color in zip(sources, colors):
+        pathogen = source.controls.pathogen.full_name
         print(f"plotting parameter scatter for {pathogen}...")
         r0_values, immunity_values = plot_r0_vs_first_immunity(
-            fit_ax, pathogen, option2, seed, color, prune=prune
+            fit_ax, source, color, r0_base=r0_base, NAG=NAG
         )
         r0_values_by_pathogen[pathogen] = r0_values
         immunity_values_by_pathogen[pathogen] = immunity_values
@@ -3923,7 +3822,7 @@ def plot_heatmaps_and_best_fit(
         plt.Line2D([0], [0], marker="s", color="w", markerfacecolor=color, markersize=8)
         for color in colors
     ]
-    labels = [nice_names.get(pathogen, pathogen) for pathogen in pathogens]
+    labels = [nice_names.get(source.controls.pathogen.full_name, source.controls.pathogen.full_name) for source in sources]
     fit_ax.legend(handles, labels, frameon=False, fontsize=6, loc="lower right", ncol=2)
     fit_ax.set_xscale("log")
     fit_ax.set_xticks([1, 2, 3, 4, 5, 6, 7])
@@ -4092,36 +3991,30 @@ def plot_correlation_matrix_difference(
 from matplotlib.collections import LineCollection
 
 
-def plot_immunity_cascade(axes, n_samples=100, save_data=False, kpsc_incidence=True):
+def plot_immunity_cascade(
+    axes, sources: FitSourceSet, points, state0, AGE_GROUP_NAMES,
+    NAG=7, n_samples=100, save_data=False, kpsc_incidence=True,
+):
+    POINTS, STATE0 = points, state0
     aggregation = "MS"
     agg_factor = 30.44
     factor = 100000
-    for pathogen_idx in range(len(pathogens)):
-        print(f"Plotting immunity cascade for {pathogens[pathogen_idx]}...")
+    for pathogen_idx, source in enumerate(sources):
+        controls = source.controls
+        pathogen, option1 = controls.pathogen.full_name, controls.option1
+        print(f"Plotting immunity cascade for {pathogen}...")
         ax = axes[pathogen_idx, :]
-        pathogen, option2, seed = (
-            pathogens[pathogen_idx],
-            option2s[pathogen_idx],
-            seeds[pathogen_idx],
-        )
         _, _, _, p_time_to_obs, data_full = pathogen_parameters(
             pathogen,
             import_multiplier=1e-9,
             incidence_data=False,
             hosp=True,
             NAG=NAG,
-            dedup=True,
+            dedup=("dedup" in option1),
+            sac=("sac" in option1),
+            improved_covid_exclusion=("cvx" in option1),
         )
-        chain = load_mcmc_chain(
-            pathogen,
-            seed,
-            lockdown,
-            option1,
-            option2,
-            just_chain=True,
-            prune=pruners[pathogen_idx],
-            prefix="",
-        )
+        chain = _load_source_chain(source, prefix="")
         np.random.seed(260604)
         # choose n_samples random rows from chain
         random_indices = np.random.choice(chain.shape[0], size=n_samples, replace=False)
@@ -4131,7 +4024,7 @@ def plot_immunity_cascade(axes, n_samples=100, save_data=False, kpsc_incidence=T
         t_key = date_to_t("2020-01-01")
 
         def run_sims(x):
-            params = x_to_params(x, pathogen, lockdown, option1, option2, NAG=NAG)
+            params = x_to_params(x, controls, NAG=NAG)
             solution = run_simulation(params, STATE0, int(POINTS[-1]), POINTS, NAG=NAG)
 
             values = solution.ys.T
@@ -4188,8 +4081,9 @@ def plot_immunity_cascade(axes, n_samples=100, save_data=False, kpsc_incidence=T
                 hosp=True,
                 NAG=NAG,
                 detrend=False,
-                dedup=True,
-                sac=True,
+                dedup=("dedup" in option1),
+                sac=("sac" in option1),
+                improved_covid_exclusion=("cvx" in option1),
             )
             avg_pre2020_incidence = (
                 incidence.iloc[incidence.index < pd.to_datetime("2020-01-01")]
@@ -4260,7 +4154,7 @@ def plot_immunity_cascade(axes, n_samples=100, save_data=False, kpsc_incidence=T
         ax[0].set_yticklabels([1, 10, 100])
 
 
-def plot_data_totals(axes, aggregation="MS"):
+def plot_data_totals(axes, AGE_GROUP_NAMES, aggregation="MS"):
     # load hospitalization counts
     daily_hospitalization_counts = pd.read_csv(
         "Data/Processed/KPSC_ARI_nonCOVID_hospitalizations_by_day_age_group_sac_dedup.csv",
@@ -4342,12 +4236,11 @@ import numpy as np
 from utils import consistent_x_from_DE
 
 
-def print_parameter_table(pathogens, option2s, seeds, pruners=None, betat=False):
+def print_parameter_table(sources: FitSourceSet, r0_base, NAG=7, betat=None):
+    sources.validate_distinct_pathogens()
+    sources.validate_shared("lockdown")
     param_table = pd.DataFrame(columns=["Pathogen", "Value"])
-
-    if pruners is None:
-        pruners = [0] * len(pathogens)
-
+    lockdown = sources[0].controls.lockdown
     if lockdown != "Default":
         base_parameter_names = [
             "b",
@@ -4415,21 +4308,12 @@ def print_parameter_table(pathogens, option2s, seeds, pruners=None, betat=False)
 
     print(len(parameter_names), len(parameter_names))
 
-    for pathogen, option2, seed, prune in zip(pathogens, option2s, seeds, pruners):
-        chain = load_mcmc_chain(
-            pathogen,
-            seed,
-            lockdown,
-            option1,
-            option2,
-            just_chain=True,
-            prune=prune,
-            prefix="",
-            betat=betat,
-        )
+    for source in sources:
+        pathogen = source.controls.pathogen.full_name
+        chain = _load_source_chain(source, prefix="", betat=betat)
         consistent_xs = jax.vmap(
             lambda x: consistent_x_from_DE(
-                pathogen, lockdown, option1, option2, seed, NAG=NAG, x_DE=x
+                source.controls, seed=source.seed, NAG=NAG, x_DE=x
             )
         )(chain)
         print(consistent_xs.shape)
@@ -4486,7 +4370,7 @@ def print_parameter_table(pathogens, option2s, seeds, pruners=None, betat=False)
         index="Parameter", columns="Pathogen", values="Value"
     )
     param_table = param_table.reindex(parameter_names)
-    param_table = param_table[pathogens]
+    param_table = param_table[[source.controls.pathogen.full_name for source in sources]]
 
     # print table in comma-separated format
     print(param_table.to_csv(sep=",", index=False))
@@ -4541,7 +4425,7 @@ def _infection_summary(values, times, params, season_start, season_end):
 
 
 def print_infection_table(
-    pathogens, option2s, seeds, pruners=None, betat=False, n_samples=100,
+    sources: FitSourceSet, points, state0, betat=None, n_samples=100,
     season_start="2016-10-01", random_seed=260604,
 ):
     """Print posterior medians and 95% intervals for seasonal infections and age share.
@@ -4550,21 +4434,12 @@ def print_infection_table(
     based on first-class infectious prevalence, not a birth-cohort probability.
     The seasonal rate includes reinfections and is not a probability.
 
-    Example, using the setup in this module's main block:
-        print_infection_table(
-            pathogens, option2s, seeds, pruners, betat=True,
-        )
+    Example: print_infection_table(sources, points, state0)
     """
     from diffrax import RESULTS
     from likelihood import run_simulation
-
-    if pruners is None:
-        pruners = [0] * len(pathogens)
-    if not pathogens or not (len(pathogens) == len(option2s) == len(seeds) == len(pruners)):
-        raise ValueError("Pathogens, options, seeds and pruners must have equal non-zero lengths.")
-    if len(set(pathogens)) != len(pathogens):
-        raise ValueError("Pathogen names must be unique.")
-    times = np.asarray(POINTS)
+    sources.validate_distinct_pathogens()
+    times = np.asarray(points)
     if times.ndim != 1 or len(times) < 2 or not np.all(np.diff(times) == 1):
         raise ValueError("points must be a contiguous sequence of daily times.")
     season_begin = date_to_t(season_start)
@@ -4575,26 +4450,24 @@ def print_infection_table(
         raise ValueError("points must cover the entire season.")
     if not isinstance(n_samples, int) or isinstance(n_samples, bool) or n_samples < 1:
         raise ValueError("n_samples must be a positive integer.")
-    nag = (np.size(STATE0) - 1) // (2 * N_S + 1)
-    if nag < 3 or np.size(STATE0) != 1 + (2 * N_S + 1) * nag:
+    nag = (np.size(state0) - 1) // (2 * N_S + 1)
+    if nag < 3 or np.size(state0) != 1 + (2 * N_S + 1) * nag:
         raise ValueError("state0 must contain maternal and age-structured model compartments.")
 
     rng = np.random.default_rng(random_seed)
     table = {}
-    for pathogen, option2, seed, prune in zip(pathogens, option2s, seeds, pruners):
-        chain = load_mcmc_chain(
-            pathogen, seed, lockdown, option1, option2,
-            just_chain=True, prune=prune, prefix="", betat=betat,
-        )
+    for source in sources:
+        pathogen = source.controls.pathogen.full_name
+        chain = _load_source_chain(source, prefix="", betat=betat)
         if chain is None or chain.ndim != 2 or len(chain) < n_samples or not np.isfinite(chain).all():
             raise ValueError(f"Not enough finite MCMC samples for {pathogen}.")
         summaries = []
         for sample in chain[rng.choice(len(chain), n_samples, replace=False)]:
             params = x_to_params(
-                sample, pathogen, lockdown, option1, option2, NAG=nag,
+                sample, source.controls, NAG=nag,
                 end_date=str(t_to_date(int(times[-1])).date()),
             )
-            solution = run_simulation(params, STATE0, int(times[-1]), times, NAG=nag)
+            solution = run_simulation(params, state0, int(times[-1]), times, NAG=nag)
             if solution.result != RESULTS.successful:
                 raise RuntimeError(f"Simulation failed for {pathogen}: {solution.result}")
             summaries.append(_infection_summary(
@@ -4620,21 +4493,27 @@ def print_infection_table(
 def plot_phase_diagram(
     ax,
     x,
-    pathogen,
-    option2,
+    controls: ControlParameters,
+    points,
+    state0,
+    AGE_GROUP_NAMES,
+    NAG=7,
     age_group_idx=None,
     end_date="2025-05-01",
-    prune=0,
     no_lockdown=False,
     proportion=False,
 ):
     from likelihood import run_simulation
 
-    lockd = lockdown + ("_no_lockdown" if no_lockdown else "")
-    params = x_to_params(
-        x, pathogen, lockd, option1, option2, NAG=NAG, end_date=end_date
-    )
-    solution = run_simulation(params, STATE0, int(POINTS[-1]), POINTS, NAG=NAG)
+    pathogen, lockdown, option1, option2 = controls.legacy_options()
+    if no_lockdown:
+        params = x_to_params(
+            x, pathogen, lockdown + "_no_lockdown", option1, option2,
+            NAG=NAG, end_date=end_date,
+        )
+    else:
+        params = x_to_params(x, controls, NAG=NAG, end_date=end_date)
+    solution = run_simulation(params, state0, int(points[-1]), points, NAG=NAG)
     maternal = solution.ys[:, 0]
     values = solution.ys.T[1:].reshape((2 * N_S + 1, NAG, -1))
     if age_group_idx is not None:
@@ -4699,27 +4578,20 @@ def plot_phase_diagram(
 # plot phase diagrams using samples from chain for each pathogen in passed list
 def plot_phase_diagrams_from_chains(
     axes,
-    pathogens,
-    option2s,
-    seeds,
-    lockdown,
-    option1,
+    sources: FitSourceSet,
+    points,
+    state0,
+    AGE_GROUP_NAMES,
+    NAG=7,
     end_date="2025-05-01",
     n_samples=1,
-    prune=0,
     no_lockdown=False,
 ):
-    for pathogen, option2, seed, ax in zip(pathogens, option2s, seeds, axes):
-        chain = load_mcmc_chain(
-            pathogen,
-            seed,
-            lockdown,
-            option1,
-            option2,
-            just_chain=True,
-            prune=prune,
-            prefix="",
-        )
+    if len(axes) != len(sources):
+        raise ValueError("Provide one axis per fit source.")
+    for source, ax in zip(sources, axes):
+        pathogen = source.controls.pathogen.full_name
+        chain = _load_source_chain(source, prefix="")
         # sample n_samples evenly spaced indices from the chain
         indices = np.linspace(0, len(chain) - 1, n_samples, dtype=int)
         for idx in indices:
@@ -4734,10 +4606,12 @@ def plot_phase_diagrams_from_chains(
             plot_phase_diagram(
                 ax,
                 x,
-                pathogen,
-                option2,
+                source.controls,
+                points,
+                state0,
+                AGE_GROUP_NAMES,
+                NAG=NAG,
                 end_date=end_date,
-                prune=prune,
                 no_lockdown=no_lockdown,
             )
         print(f"Finished plotting phase diagrams for {pathogen}.")
@@ -4745,26 +4619,17 @@ def plot_phase_diagrams_from_chains(
 
 def plot_phase_diagrams_by_age(
     axes,
-    pathogen,
-    option2,
-    seed,
-    lockdown,
-    option1,
+    source: FitSource,
+    points,
+    state0,
+    AGE_GROUP_NAMES,
+    NAG=7,
     end_date="2025-05-01",
     n_samples=1,
-    prune=0,
     no_lockdown=False,
 ):
-    chain = load_mcmc_chain(
-        pathogen,
-        seed,
-        lockdown,
-        option1,
-        option2,
-        just_chain=True,
-        prune=prune,
-        prefix="",
-    )
+    pathogen = source.controls.pathogen.full_name
+    chain = _load_source_chain(source, prefix="")
     # sample n_samples evenly spaced indices from the chain
     indices = np.linspace(0, len(chain) - 1, n_samples, dtype=int)
     for age_group_idx in range(len(AGE_GROUP_NAMES)):
@@ -4781,11 +4646,13 @@ def plot_phase_diagrams_by_age(
             plot_phase_diagram(
                 ax,
                 x,
-                pathogen,
-                option2,
+                source.controls,
+                points,
+                state0,
+                AGE_GROUP_NAMES,
+                NAG=NAG,
                 age_group_idx=age_group_idx,
                 end_date=end_date,
-                prune=prune,
                 no_lockdown=no_lockdown,
             )
         print(
@@ -4793,17 +4660,16 @@ def plot_phase_diagrams_by_age(
         )
 
 
-def arrange_phase_plots(fig, axes, pathogens, option2s, seeds, lockdown, option1):
-    for idx, (pathogen, option2, seed) in enumerate(zip(pathogens, option2s, seeds)):
+def arrange_phase_plots(fig, axes, sources: FitSourceSet, points, state0, AGE_GROUP_NAMES, NAG=7):
+    for idx, source in enumerate(sources):
         plot_phase_diagrams_by_age(
             axes[:, idx],
-            pathogen,
-            option2,
-            seed,
-            lockdown,
-            option1,
+            source,
+            points,
+            state0,
+            AGE_GROUP_NAMES,
+            NAG=NAG,
             n_samples=1,
-            prune=0,
         )
 
     # Suppress interior axis labels
@@ -4815,11 +4681,12 @@ def arrange_phase_plots(fig, axes, pathogens, option2s, seeds, lockdown, option1
         ax.tick_params(axis="both", which="major", labelsize=6)
 
     # leftmost column has extra y-axis labels for age group
-    for i in range(7):
+    for i in range(len(AGE_GROUP_NAMES)):
         axes[i, 0].set_ylabel(AGE_GROUP_NAMES[i], fontsize=8)
     # top row has titles for each pathogen
-    for j in range(6):
-        axes[0, j].set_title(short_names.get(pathogens[j], pathogens[j]), fontsize=8)
+    for j, source in enumerate(sources):
+        pathogen = source.controls.pathogen.full_name
+        axes[0, j].set_title(short_names.get(pathogen, pathogen), fontsize=8)
 
     # overall x title at bottom
     fig.text(
@@ -4840,26 +4707,19 @@ def arrange_phase_plots(fig, axes, pathogens, option2s, seeds, lockdown, option1
 # run plot_phase_diagram with no_lockdown=True and no_lockdown=False and plot the euclidean distance between the two trajectories over time for each pathogen in the passed list
 def plot_phase_diagram_distance(
     axes,
-    pathogens,
-    option2s,
-    seeds,
-    lockdown,
-    option1,
+    sources: FitSourceSet,
+    points,
+    state0,
+    AGE_GROUP_NAMES,
+    NAG=7,
     end_date="2025-05-01",
     n_samples=1,
-    prune=0,
 ):
-    for pathogen, option2, seed, ax in zip(pathogens, option2s, seeds, axes):
-        chain = load_mcmc_chain(
-            pathogen,
-            seed,
-            lockdown,
-            option1,
-            option2,
-            just_chain=True,
-            prune=prune,
-            prefix="",
-        )
+    if len(axes) != len(sources):
+        raise ValueError("Provide one axis per fit source.")
+    for source, ax in zip(sources, axes):
+        pathogen = source.controls.pathogen.full_name
+        chain = _load_source_chain(source, prefix="")
         # randomly sample n_samples indices from the chain
         indices = np.random.choice(len(chain), n_samples, replace=False)
         if n_samples > 1:
@@ -4871,20 +4731,24 @@ def plot_phase_diagram_distance(
             eff_sus_no_lockdown, infecteds_no_lockdown = plot_phase_diagram(
                 None,
                 x,
-                pathogen,
-                option2,
+                source.controls,
+                points,
+                state0,
+                AGE_GROUP_NAMES,
+                NAG=NAG,
                 end_date=end_date,
-                prune=prune,
                 proportion=True,
                 no_lockdown=True,
             )
             eff_sus_lockdown, infecteds_lockdown = plot_phase_diagram(
                 None,
                 x,
-                pathogen,
-                option2,
+                source.controls,
+                points,
+                state0,
+                AGE_GROUP_NAMES,
+                NAG=NAG,
                 end_date=end_date,
-                prune=prune,
                 proportion=True,
                 no_lockdown=False,
             )
@@ -4905,7 +4769,7 @@ def plot_phase_diagram_distance(
         # vmap the calculation of eff_sus and infecteds for all samples
         compute_distances = jax.jit(jax.vmap(compute_distance))
         distances = compute_distances(xs)
-        dates = [t_to_date(t) for t in POINTS]
+        dates = [t_to_date(t) for t in points]
 
         # fit an exponential decay to the distances from 2021-01-01, plot it, and print the half-life of the decay
         from scipy.optimize import curve_fit
@@ -5063,16 +4927,49 @@ def plot_mobility_stringency_contact(ax):
 
 
 if __name__ == "__main__":
+    import argparse
+    from dataclasses import fields
+    from control_parameters import ControlParameters, add_control_arguments, load_analysis_sources
+
+    parser = argparse.ArgumentParser(description="Analyze and plot fitted pathogen models.")
+    add_control_arguments(parser, suppress_defaults=True)
+    parser.add_argument("--config", default="Analyses/analysis_config.toml", help="Source configuration (default: %(default)s)")
+    parser.add_argument("--fit_set", help="Named plotting fit set from the config (default: plotting.sources)")
+    parser.add_argument("--n_samples", type=int, default=100, help="Posterior samples per source (default: %(default)s)")
+    parser.add_argument("--seed", type=int, default=260604, help="Sampling seed (default: %(default)s)")
+    args = parser.parse_args()
+    try:
+        sources = load_analysis_sources(args.config, "plotting", args.fit_set)
+        overrides = {field.name: getattr(args, field.name) for field in fields(ControlParameters) if hasattr(args, field.name)}
+        selected_pathogen = overrides.pop("pathogen", None)
+        if selected_pathogen is not None:
+            sources = sources.select_pathogen(selected_pathogen)
+        sources = sources.with_controls(**overrides)
+        sources.validate_shared("lockdown", "option1")
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
+    control = sources[0].controls
     plt.rcParams.update({"font.size": 16})
     # text type is palatino
     plt.rcParams["font.family"] = "sans-serif"
     plt.rcParams["font.sans-serif"] = ["Helvetica"]
 
     seed = 260531
-    option1 = "dedupsacbbmty"
-    lockdown = "ExponentialODipLinear"
+    lockdown, option1 = control.lockdown, control.option1
 
     NAG = 7 + ("split" in option1)
+    if any(source.controls.fixed_age_index is not None and source.controls.fixed_age_index >= NAG for source in sources):
+        parser.error("A source fixed_age_index exceeds the number of age groups")
+    if control.improved_covid_exclusion:
+        from data_processing import validate_covid_exclusion_data
+
+        try:
+            validate_covid_exclusion_data(
+                dedup=control.deduplicate, sac=control.school_age_children,
+                hosp=True, NAG=NAG,
+            )
+        except ValueError as exc:
+            parser.error(str(exc))
     if "split" in option1:
         from Parameters.census_population import (
             AGE_GROUP_NAMES_split as AGE_GROUP_NAMES,
@@ -5124,6 +5021,7 @@ if __name__ == "__main__":
         + ["", "_sac"]["sac" in option1]
         + ["", "_detrended"]["detrend" in option1]
         + ["", "_dedup"]["dedup" in option1]
+        + ["", "_cvx"]["cvx" in option1]
         + ".csv",
         index_col=0,
         parse_dates=True,
@@ -5133,15 +5031,7 @@ if __name__ == "__main__":
     )
     daily_hospitalization_rates = daily_hospitalization_rates_full[start_idx:end_idx,]
 
-    lockdown = "ExponentialODipp25"
-    pathogens = [
-        "RSV",
-        "Metapneumovirus",
-        "Parainfluenza3",
-        "Adenovirus",
-        "InfluenzaA",
-        "InfluenzaB",
-    ]
+    pathogens = [source.controls.pathogen.full_name for source in sources]
     flunet_pathogens = [
         "RSV",
         "Metapneumovirus",
@@ -5158,54 +5048,28 @@ if __name__ == "__main__":
         "#FF832B",
         "#DC267F",
     ]
-    option2s = [
-        "maxagep028",
-        "fixage0maxagep006",
-        "maxagep004",
-        "maxagep003",
-        "maxagep035",
-        "maxagep035",
-    ]
-    seeds = [
-        260612,
-        260622,
-        260612,
-        260612,
-        260612,
-        260612,
-    ]
-    pruners = [
-        100,
-        3000,
-        2000,
-        2200,
-        100,
-        100,
-    ]
-
-    pruners = [100, 100, 100, 300, 0, 0]
+    option2s = [source.controls.option2 for source in sources]
+    seeds = [source.seed for source in sources]
+    pruners = [source.prune for source in sources]
     # walkers = [32, 34, 34, 34, 32, 32]
-    print_infection_table(pathogens, option2s, seeds, pruners, betat=True)
+    print_infection_table(sources, POINTS, STATE0,
+                          n_samples=args.n_samples, random_seed=args.seed)
     # # fig, axes_A = plt.subplots(2, 3, figsize=(8.5, 6))
-    # # plot_fits_and_sus(axes_A, 10, betat=True, lhs=False)
+    # # plot_fits_and_sus(axes_A, sources, POINTS, STATE0, PERIOD, daily_hospitalization_rates, colors, n_samples=10)
     # # plt.tight_layout()
     # # plt.savefig("Figures/mistry_fits_and_sus.png", dpi=300)
     # # plt.close()
 
-    # print_parameter_table(pathogens, option2s, seeds, pruners, betat=True)
+    # print_parameter_table(sources, r0_base, NAG=NAG)
 
 
-    # for pathogen, option2, seed, pruner in zip(pathogens, option2s, seeds, pruners):
+    # for source in sources:
+    #     pathogen = source.controls.pathogen.full_name
     #     fig, axes = plt.subplots(5, 4, figsize=(8.5, 8.5))
     #     plot_mcmc_traces(
     #         axes.flatten(),
-    #         pathogen,
-    #         lockdown,
-    #         option1,
-    #         option2,
-    #         seed,
-    #         prune=pruner,
-    #         betat=True,
+    #         source,
+    #         NAG=NAG,
     #     )
     #     plt.savefig(f"Figures/{pathogen}_mcmc_traces_bb.png", dpi=300)
     #     plt.tight_layout()
@@ -5227,17 +5091,17 @@ if __name__ == "__main__":
     # subfigs = fig.subfigures(4, 1, height_ratios=[2.3, 5, 1.15, 0.1])
 
     # axes_A = subfigs[0].subplots(2, 3, sharex=True)
-    # plot_fits_and_sus(axes_A, sample_size)
+    # plot_fits_and_sus(axes_A, sources, POINTS, STATE0, PERIOD, daily_hospitalization_rates, colors, NAG=NAG, n_samples=sample_size)
     # subfigs[0].supylabel("Monthly incidence\n(per 100,000)", fontsize=8, x=0.03, va='center', ha='center')
 
     # axes_B = subfigs[1].subplots(7, 6, sharex=False, sharey=False)
-    # plot_fits(axes_B, n_samples=sample_size, load_data=False, save_data=True, colors=colors)
+    # plot_fits(axes_B, sources, POINTS, STATE0, daily_hospitalization_rates, AGE_GROUP_NAMES, AGE_GROUPS, NAG=NAG, n_samples=sample_size, load_data=False, save_data=True, colors=colors)
     # for ax in axes_B[6, :]:
     #     ax.set_xticklabels([])
 
     # axes_C = subfigs[2].subplots(1, 6, sharex=False, sharey=False)
-    # for pathogen, option2, prune, seed, ax in zip(pathogens, option2s, pruners, seeds, axes_C):
-    #     plot_susceptibility(ax, pathogen, option2, prune, seed, n_samples=sample_size)
+    # for source, ax in zip(sources, axes_C):
+    #     plot_susceptibility(ax, source, POINTS, STATE0, PERIOD, AGE_GROUP_NAMES, NAG=NAG, n_samples=sample_size)
     #     ax.set_xticks(pd.to_datetime([
     #         "2016-01-01", "2017-01-01", "2018-01-01", "2019-01-01", "2020-01-01",
     #         "2021-01-01", "2022-01-01", "2023-01-01", "2024-01-01", "2025-01-01"
@@ -5276,7 +5140,7 @@ if __name__ == "__main__":
     # # Figure 3: WAIFW and age susceptibility
     # # ==========================================
     # fig = plt.figure(figsize=(5, 7), layout="constrained")
-    # plot_age_figure(fig, pathogens, colors, option1, option2s, pruners, seeds, lockdown, NAG, CENSUS_AGE_POP, AGE_GROUP_NAMES, age_adjusted=False, logD=True, samples=400, load_data=True, prefix="")
+    # plot_age_figure(fig, sources, colors, NAG, CENSUS_AGE_POP, AGE_GROUP_NAMES, POINTS, STATE0, age_adjusted=False, logD=True, samples=400, load_data=True, prefix="")
     # plt.savefig(f"Figures/Figure3.pdf", dpi=300)
     # plt.close()
 
@@ -5284,17 +5148,18 @@ if __name__ == "__main__":
     # # Figure 4: HIT and heat-blobs
     # # ==========================================
     # from sim_grid import generate_2d_heatmap_plot
-    # good_simulations = [[pathogen, seed, lockdown, option1, option2, prune] for pathogen, seed, option2, prune in zip(pathogens, seeds, option2s, pruners)]
+    # good_simulations = load_analysis_sources(args.config, "sim_grid")
     # run_save_path = "Outputs/sim_grid_lh_n80000_chunk10000_seed260728_lockdownExponentialODipp25_2d"
     # fig = plt.figure(figsize=(5.25, 4.5))
-    # plot_heatmaps_and_best_fit(fig, pathogens, option2s, pruners, seeds, colors, run_save_path, good_simulations, r0_base, fit_line=False)
+    # plot_heatmaps_and_best_fit(fig, sources, colors, run_save_path, good_simulations, r0_base, NAG=NAG, fit_line=False)
     # plt.savefig(f"Figures/Figure4.pdf", dpi=1000)
     # plt.close()
 
     # # fig, axes = plt.subplots(1, 6, figsize=(6.5, 1.5), constrained_layout=True)
     # # sample_size = 400
-    # # for pathogen, option2, prune, seed, ax in zip(pathogens, option2s, pruners, seeds, axes):
-    # #     plot_contact(ax, pathogen, option2, prune, seed, n_samples=sample_size)
+    # # for source, ax in zip(sources, axes):
+    # #     pathogen = source.controls.pathogen.full_name
+    # #     plot_contact(ax, source, POINTS, NAG=NAG, n_samples=sample_size)
     # #     ax.set_title(short_names.get(pathogen, pathogen))
     # #     ax.set_ylim(0, 1.2)
     # #     ax.set_xticks(pd.to_datetime(["2016-01-01", "2017-01-01", "2018-01-01", "2019-01-01", "2020-01-01", "2021-01-01", "2022-01-01", "2023-01-01", "2024-01-01", "2025-01-01",]))
@@ -5392,10 +5257,10 @@ if __name__ == "__main__":
 
     # # # #### sesonal maximum and minimum immunity vs r0 plot
     # fig, ax = plt.subplots(1,2,figsize=(6.5,3), layout="constrained", sharey=False, sharex=True)
-    # for pathogen, option2, seed, color, prune in zip(pathogens, option2s, seeds, colors, pruners):
-    #     print(pathogen)
-    #     plot_r0_vs_population_immunity(ax[0], pathogen, option2, seed, color, r0_base=15.24, prune=prune, n_samples=2000, summary="min")
-    #     plot_r0_vs_population_immunity(ax[1], pathogen, option2, seed, color, r0_base=15.24, prune=prune, n_samples=2000, summary="max")
+    # for source, color in zip(sources, colors):
+    #     print(source.controls.pathogen.full_name)
+    #     plot_r0_vs_population_immunity(ax[0], source, color, POINTS, STATE0, r0_base=15.24, NAG=NAG, n_samples=2000, summary="min")
+    #     plot_r0_vs_population_immunity(ax[1], source, color, POINTS, STATE0, r0_base=15.24, NAG=NAG, n_samples=2000, summary="max")
     # for fit_ax in ax:
     #     x = np.linspace(1, 7, 100)
     #     y = 1 - 1 / x
@@ -5433,7 +5298,9 @@ if __name__ == "__main__":
 
     # # # 1) % of all cases occurring in previously-infected individuals
     # # # 2) % of all transmission coming from previously-infected individuals
-    # # for i, pathogen, seed, option2, prune in zip(range(6), pathogens, seeds, option2s, pruners):
+    # # for i, source in enumerate(sources):
+    # #     pathogen, lockdown, option1, option2 = source.controls.legacy_options()
+    # #     seed, prune = source.seed, source.prune
     # #     # get maximum relative susceptibility
     # #     from likelihood import run_simulation
     # #     _, _x, _ = load_optimization_results("emcee_median_", pathogen, seed, lockdown, option1, option2)
@@ -5460,7 +5327,7 @@ if __name__ == "__main__":
     # #     print(f"{pathogen}: {infected_infected_before:.4f}, {infections_from_infected_before:.4f}")
 
     # # susceptibility by age pre mid and post figure
-    # # medians_and_cis = get_age_susceptibility_over_time(pathogens, seeds, lockdown, option1, option2s, pruners)
+    # # medians_and_cis = get_age_susceptibility_over_time(sources, POINTS, STATE0, NAG)
 
     # # pre_median, pre_lower, pre_upper = medians_and_cis[:, :, :, 0]
     # # mid_median, mid_lower, mid_upper = medians_and_cis[:, :, :, 1]
@@ -5609,7 +5476,7 @@ if __name__ == "__main__":
     #     # excess_sus[i] = rel_sus.max()
 
     # #     print(option1, option2)
-    # #     inf_matrix, _ = get_infection_matrix(pathogen, seed, lockdown, option1, option2, NAG, CENSUS_AGE_POP, prune=prune, samples=None, hospitalizations=False, prefix="emcee_median_")
+    # #     inf_matrix, _ = get_infection_matrix(source, NAG, CENSUS_AGE_POP, samples=None, hospitalizations=False, prefix="emcee_median_")
     # #     transmission_under5[i] = inf_matrix[:,:3].sum() / inf_matrix.sum()
     # #     transmission_under18[i] = inf_matrix[:,:4].sum() / inf_matrix.sum()
     # # print(transmission_under5)
@@ -5700,10 +5567,11 @@ if __name__ == "__main__":
     # # fig, fit_ax = plt.subplots(1, 1, figsize=(3.5, 3.5), layout="constrained", sharex=False, sharey=False)
     # # r0_values_by_pathogen = {}
     # # immunity_values_by_pathogen = {}
-    # # for pathogen, option2, seed, color in zip(pathogens, option2s, seeds, colors):
+    # # for source, color in zip(sources, colors):
+    # #     pathogen = source.controls.pathogen.full_name
     # #     start_time = time.time()
     # #     print(f"plotting parameter scatter for {pathogen}...")
-    # #     r0_values, immunity_values = plot_r0_vs_population_immunity(fit_ax, pathogen, option2, seed, color,n_samples=10000)
+    # #     r0_values, immunity_values = plot_r0_vs_population_immunity(fit_ax, source, color, POINTS, STATE0, NAG=NAG, n_samples=10000)
     # #     r0_values_by_pathogen[pathogen] = r0_values
     # #     immunity_values_by_pathogen[pathogen] = immunity_values
     # #     end_time = time.time()
@@ -5733,19 +5601,19 @@ if __name__ == "__main__":
     # # seeds = [260615, 260624, 260615, 260615, 260615, 260615,]
     # # pruners = [100, 100, 400, 400, 200, 100]
 
-    # # print_parameter_table(pathogens, option2s, seeds, pruners)
+    # # print_parameter_table(sources, r0_base, NAG=NAG)
 
     # # fig, axes = plt.subplots(3, 2, figsize=(6.5, 6.5), layout="constrained", sharex=False, sharey=False)
-    # # plot_phase_diagrams_from_chains(axes.flatten(), pathogens, option2s, seeds, lockdown, option1, n_samples=1, prune=0, no_lockdown=True)
-    # # plot_phase_diagrams_from_chains(axes.flatten(), pathogens, option2s, seeds, lockdown, option1, n_samples=1, prune=0, no_lockdown=False)
+    # # plot_phase_diagrams_from_chains(axes.flatten(), sources, POINTS, STATE0, AGE_GROUP_NAMES, NAG=NAG, n_samples=1, no_lockdown=True)
+    # # plot_phase_diagrams_from_chains(axes.flatten(), sources, POINTS, STATE0, AGE_GROUP_NAMES, NAG=NAG, n_samples=1, no_lockdown=False)
     # # plt.savefig(f"Figures/phase_diagrams_w_no_lockdown.png", dpi=300)
 
     # # fig, axes = plt.subplots(3, 2, figsize=(6.5, 6.5), layout="constrained", sharex=False, sharey=False)
-    # # plot_phase_diagram_distance(axes.flatten(), pathogens, option2s, seeds, lockdown, option1, n_samples=400, prune=100)
+    # # plot_phase_diagram_distance(axes.flatten(), sources, POINTS, STATE0, AGE_GROUP_NAMES, NAG=NAG, n_samples=400)
     # # plt.savefig(f"Figures/phase_diagram_proportion_distance_w_exp_fit_logi_normed.png", dpi=300)
 
     # # fig, axes = plt.subplots(7, 6, figsize=(6.5, 6.5), sharex=False, sharey=False)
-    # # arrange_phase_plots(fig, axes, pathogens, option2s, seeds, lockdown, option1)
+    # # arrange_phase_plots(fig, axes, sources, POINTS, STATE0, AGE_GROUP_NAMES, NAG=NAG)
     # # plt.tight_layout()
     # # plt.savefig(f"Figures/phase_diagrams_{lockdown}_age.pdf", dpi=300)
 
@@ -5829,17 +5697,17 @@ if __name__ == "__main__":
     # # subfigs = fig.subfigures(4, 1, height_ratios=[2.3, 5, 1.15, 0.1])
 
     # # axes_A = subfigs[0].subplots(2, 3, sharex=True)
-    # # plot_fits_and_sus(axes_A, sample_size)
+    # # plot_fits_and_sus(axes_A, sources, POINTS, STATE0, PERIOD, daily_hospitalization_rates, colors, NAG=NAG, n_samples=sample_size)
     # # subfigs[0].supylabel("Monthly incidence\n(per 100,000)", fontsize=8, x=0.03, va='center', ha='center')
 
     # # axes_B = subfigs[1].subplots(7, 6, sharex=False, sharey=False)
-    # # plot_fits(axes_B, n_samples=sample_size, load_data=False, save_data=True, colors=colors)
+    # # plot_fits(axes_B, sources, POINTS, STATE0, daily_hospitalization_rates, AGE_GROUP_NAMES, AGE_GROUPS, NAG=NAG, n_samples=sample_size, load_data=False, save_data=True, colors=colors)
     # # for ax in axes_B[6, :]:
     # #     ax.set_xticklabels([])
 
     # # axes_C = subfigs[2].subplots(1, 6, sharex=False, sharey=False)
-    # # for pathogen, option2, prune, seed, ax in zip(pathogens, option2s, pruners, seeds, axes_C):
-    # #     plot_susceptibility(ax, pathogen, option2, prune, seed, n_samples=sample_size)
+    # # for source, ax in zip(sources, axes_C):
+    # #     plot_susceptibility(ax, source, POINTS, STATE0, PERIOD, AGE_GROUP_NAMES, NAG=NAG, n_samples=sample_size)
     # #     ax.set_xticks(pd.to_datetime([
     # #         "2016-01-01", "2017-01-01", "2018-01-01", "2019-01-01", "2020-01-01",
     # #         "2021-01-01", "2022-01-01", "2023-01-01", "2024-01-01", "2025-01-01"
@@ -5873,7 +5741,7 @@ if __name__ == "__main__":
 
     # # plt.savefig("Figures/fits_figure_combined.pdf", dpi=500, bbox_inches='tight')
 
-    # # # # plot_mcmc_corner("InfluenzaB", "Default", "dedupsac", "2020-01-01maxagep035", "260615", prune=0)
+    # # # # plot_mcmc_corner(sources[0], NAG=NAG)
 
     # # # # fig, ax = plt.subplots(figsize=(3,3))
     # # # # im = plot_suppression_rank_heatmap(ax, flunet_pathogens)
@@ -5884,12 +5752,14 @@ if __name__ == "__main__":
     # # # # plt.savefig(f"Figures/suppression_rank_heatmap.png", dpi=300)
 
     # # # # # ## plot MCMC corners and traces for all pathogens
-    # for pathogen, option2, seed, pruner in zip(pathogens, option2s, seeds, pruners):
-    #     plot_mcmc_corner(pathogen, lockdown, option1, option2, seed, prune=pruner)
+    # for source in sources:
+    #     pathogen, lockdown, option1, option2 = source.controls.legacy_options()
+    #     seed = source.seed
+    #     plot_mcmc_corner(source, NAG=NAG)
     #     fig, axes = plt.subplots(4, 4, figsize=(13.3,7.5), sharex=True)
     #     # Calculate this once to avoid repeating the function call
-    #     n_params = len(parameters_names_bounds(pathogen, lockdown, option1, option2, NAG=NAG)[0])
-    #     plot_mcmc_traces(axes.flatten(), pathogen, lockdown, option1, option2, seed, prune=pruner)
+    #     n_params = len(parameters_names_bounds(source.controls, NAG=NAG)[0])
+    #     plot_mcmc_traces(axes.flatten(), source, NAG=NAG)
     #     fig.suptitle(f"MCMC traces for {nice_names.get(pathogen, pathogen)}", fontsize=16)
     #     for i, ax in enumerate(axes.flatten()):
     #         if i >= n_params:
@@ -5918,33 +5788,33 @@ if __name__ == "__main__":
     # # # for i in range(0, len(countries), 15):
     # # #     fig, axes = plt.subplots(min(15, len(countries) - i), 6, figsize=(6.5,9))
     # # #     countries_chunk = countries[i:i+15]
-    # # #     plot_FluNet_chunk(axes, countries_chunk)
+    # # #     plot_FluNet_chunk(axes, countries_chunk, flunet_pathogens)
     # # #     plt.tight_layout()
     # # #     plt.savefig(f"Figures//FluNetTimeseries_{countries[i]}_to_{countries[min(i+14, len(countries)-1)]}.png", dpi=300)
 
     # # # ## Generate Figure 2: age-structured fits figure
     # # # fig, axes = plt.subplots(7, 6, figsize=(6.5,6.5), layout="constrained")
-    # # # plot_fits(axes, n_samples=400, load_data=True)
+    # # # plot_fits(axes, sources, POINTS, STATE0, daily_hospitalization_rates, AGE_GROUP_NAMES, AGE_GROUPS, NAG=NAG, n_samples=400, load_data=True)
     # # # fig.text(0.001, 0.5, 'Estimated incidence of hospitalization per 100k members', va='center', rotation='vertical')
     # # # plt.savefig(f"Figures/age_structured_fits.png", dpi=300)
 
     # # # # ## Generate Figure 3: age infection figure
     # # fig = plt.figure(figsize=(5, 7), layout="constrained")
-    # # plot_age_figure(fig, pathogens, colors, option1, option2s, pruners, seeds, lockdown, NAG, CENSUS_AGE_POP, AGE_GROUP_NAMES, age_adjusted=False, logD=True, samples=400, load_data=True, prefix="")
+    # # plot_age_figure(fig, sources, colors, NAG, CENSUS_AGE_POP, AGE_GROUP_NAMES, POINTS, STATE0, age_adjusted=False, logD=True, samples=400, load_data=True, prefix="")
     # # plt.savefig(f"Figures/Figure3.png", dpi=300)
 
     # # # Generate Figure 4: immunity cascade figure
     # # fig, axes = plt.subplots(6,7, figsize=(4, 5), layout="constrained", sharex=False, sharey=False)
-    # # plot_immunity_cascade(axes, n_samples=400, save_data=True, kpsc_incidence=True)
+    # # plot_immunity_cascade(axes, sources, POINTS, STATE0, AGE_GROUP_NAMES, NAG=NAG, n_samples=400, save_data=True, kpsc_incidence=True)
     # # for ax in axes[-1,:]:
     # #     ax.set_xticklabels(["No imm.", "+ I. exp.", "+ D. exp.", "+ D. age"][::-1], fontsize=6, rotation=90, ha='center')
     # # plt.savefig(f"Figures/immunity_cascade_{lockdown}_log_twopart.png", dpi=300)
 
     # # # Generate Figure 5: age group heatmaps and line of best fit
     # # from sim_grid import generate_2d_heatmap_plot
-    # # good_simulations = [[pathogen, seed, lockdown, option1, option2, prune] for pathogen, seed, option2, prune in zip(pathogens, seeds, option2s, pruners)]
+    # # good_simulations = load_analysis_sources(args.config, "sim_grid")
     # # run_save_path = "Outputs/sim_grid_lh_n80000_chunk10000_seed260728_lockdownExponentialODipp25_2d"
     # # fig = plt.figure(figsize=(5.25, 4.5))
-    # # plot_heatmaps_and_best_fit(fig, pathogens, option2s, pruners, seeds, colors, run_save_path, good_simulations, r0_base, fit_line=False)
+    # # plot_heatmaps_and_best_fit(fig, sources, colors, run_save_path, good_simulations, r0_base, NAG=NAG, fit_line=False)
     # # plt.savefig(f"Figures/heatblobs.pdf", dpi=1000)
     # # plt.close()

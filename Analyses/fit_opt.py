@@ -21,6 +21,7 @@ if "Cuda" in str(jax.devices()):
     print(f"Physical GPU assigned by Slurm: {os.environ.get('CUDA_VISIBLE_DEVICES')}")
 
 from data_processing import calculate_proportion_positive_incidence
+from control_parameters import ControlParameters, add_control_arguments, controls_from_args
 from likelihood import SIS_likelihood, peaks_and_times_likelihood, run_simulation
 from Parameters.times_and_contacts import *
 from plotting import calculate_observations_per_season, get_season_start
@@ -32,10 +33,10 @@ from utils import *
 
 def get_likelihood(
     pathogen,
-    lockdown,
-    option1,
-    option2,
-    import_multiplier,
+    lockdown=None,
+    option1=None,
+    option2=None,
+    import_multiplier=1e-9,
     normalize=True,
     hosp=True,
     constant_step=False,
@@ -50,6 +51,21 @@ def get_likelihood(
     rho_scale=1.0,
     contact_matrix=None,
 ):
+    if isinstance(pathogen, ControlParameters):
+        if any(value is not None for value in (lockdown, option1, option2)):
+            raise ValueError("Do not combine ControlParameters with legacy option strings")
+        if pathogen.fixed_age_index is not None and pathogen.fixed_age_index >= NAG:
+            raise ValueError("fixed_age_index must be less than NAG")
+        pathogen, lockdown, option1, option2 = pathogen.legacy_options()
+    if "cvx" in option1:
+        from data_processing import validate_covid_exclusion_data
+
+        validate_covid_exclusion_data(
+            dedup="dedup" in option1, sac="sac" in option1,
+            hosp=hosp, NAG=NAG, detrend="detrend" in option1,
+        )
+    if "mty" in option1 and ("sac" not in option1 or NAG != 7):
+        raise ValueError("Mistry demographics require seven school-age groups")
     if not np.isfinite(coupling_scale) or not 0 <= coupling_scale <= 1:
         raise ValueError("coupling_scale must be finite and within [0, 1].")
     if not np.isfinite(rho_scale) or not 0 <= rho_scale <= 1:
@@ -120,7 +136,9 @@ def get_likelihood(
                 "Data/Processed/contact_matrices/KP"
                 + ["", "_split"][NAG > 7]
                 + ["", "_sac"]["sac" in option1]
-                + "_contact_all_US_Census.csv",
+                + "_contact_all_"
+                + ["US_Census", "Mistry"]["mty" in option1]
+                + ".csv",
                 delimiter=",",
                 header=None,
             ).values
@@ -140,6 +158,7 @@ def get_likelihood(
                     NAG=NAG,
                     dedup=("dedup" in option1),
                     sac=("sac" in option1),
+                    improved_covid_exclusion=("cvx" in option1),
                 )
             )
         elif "orig" in option1:
@@ -153,6 +172,7 @@ def get_likelihood(
                     NAG=NAG,
                     dedup=("dedup" in option1),
                     sac=("sac" in option1),
+                    improved_covid_exclusion=("cvx" in option1),
                 )
             )
         elif "smoothed" in option1:
@@ -166,6 +186,7 @@ def get_likelihood(
                     NAG=NAG,
                     dedup=("dedup" in option1),
                     sac=("sac" in option1),
+                    improved_covid_exclusion=("cvx" in option1),
                 )
             )
         else:
@@ -179,6 +200,7 @@ def get_likelihood(
                     NAG=NAG,
                     dedup=("dedup" in option1),
                     sac=("sac" in option1),
+                    improved_covid_exclusion=("cvx" in option1),
                 )
             )
     else:
@@ -191,6 +213,7 @@ def get_likelihood(
                 NAG=NAG,
                 dedup=("dedup" in option1),
                 sac=("sac" in option1),
+                improved_covid_exclusion=("cvx" in option1),
             )
         )
     fixed_params = (
@@ -215,6 +238,7 @@ def get_likelihood(
             + ["", "_sac"]["sac" in option1]
             + ["", "_detrended"]["detrend" in option1]
             + ["", "_dedup"]["dedup" in option1]
+            + ["", "_cvx"]["cvx" in option1]
             + ".csv",
             index_col=0,
             parse_dates=True,
@@ -239,6 +263,7 @@ def get_likelihood(
             NAG=NAG,
             sac=("sac" in option1),
             dedup=("dedup" in option1),
+            improved_covid_exclusion=("cvx" in option1),
         )
         incidence = incidence.fillna(0)
         obs_per_season = jnp.asarray(
@@ -618,27 +643,29 @@ def run_resampling(xs, likelihoods, key):
 
 
 if __name__ == "__main__":
-    (
-        pathogen,
-        seed,
-        lockdown,
-        option1,
-        option2,
-        import_multiplier,
-        opt_size,
-        opt_rate1,
-        opt_rate2,
-    ) = (
-        sys.argv[1],
-        int(sys.argv[2]),
-        sys.argv[3],
-        sys.argv[4],
-        sys.argv[5],
-        float(sys.argv[6]),
-        int(sys.argv[7]),
-        float(sys.argv[8]),
-        float(sys.argv[9]),
-    )
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Fit the transmission model.")
+    add_control_arguments(parser)
+    parser.add_argument("--seed", type=int, required=True)
+    parser.add_argument("--import_multiplier", type=float, default=1e-9)
+    parser.add_argument("--opt_size", type=int, required=True)
+    parser.add_argument("--opt_rate1", type=float, required=True)
+    parser.add_argument("--opt_rate2", type=float, required=True)
+    parser.add_argument("--algorithm", default="evosax")
+    parser.add_argument("--optax_length", type=int)
+    args = parser.parse_args()
+    try:
+        controls = controls_from_args(args)
+    except ValueError as exc:
+        parser.error(str(exc))
+    pathogen, lockdown, option1, option2 = controls.legacy_options()
+    seed = args.seed
+    import_multiplier = args.import_multiplier
+    opt_size, opt_rate1, opt_rate2 = args.opt_size, args.opt_rate1, args.opt_rate2
+    algorithm, optax_length = args.algorithm, args.optax_length
+    if "optax" in algorithm and optax_length is None:
+        parser.error("--optax_length is required for the optax algorithm")
 
     AGE_GROUPS = None
     if "months" in option1:
@@ -647,7 +674,10 @@ if __name__ == "__main__":
 
         NAG = 65
     elif "sac" in option1:
-        from Parameters.census_population import CENSUS_AGE_POP_sac as CENSUS_AGE_POP
+        if "mty" in option1:
+            from Parameters.census_population import MISTRY_AGE_POP_sac as CENSUS_AGE_POP
+        else:
+            from Parameters.census_population import CENSUS_AGE_POP_sac as CENSUS_AGE_POP
 
         NAG = 7
     elif "split" in option1:
@@ -668,13 +698,6 @@ if __name__ == "__main__":
     else:
         attack_rate_bounds = None
 
-    if len(sys.argv) > 10:
-        algorithm = sys.argv[10]
-        if len(sys.argv) > 11:
-            optax_length = int(sys.argv[11])
-    else:
-        algorithm = "evosax"  # default to evosax if not specified
-
     birth_rate_multiplier = 1.0
     if "brm" in option1:
         match = re.search(r"brm(\d*\.?\d+)", option1)
@@ -684,20 +707,15 @@ if __name__ == "__main__":
     # set seed
     np.random.seed(seed)
 
-    names, bounds = parameters_names_bounds(
-        pathogen, lockdown, option1, option2, NAG=NAG
-    )
+    names, bounds = parameters_names_bounds(controls, NAG=NAG)
     for name, i in zip(names, range(len(names))):
         print(name + " (bounds: " + str(bounds[i]) + ")")
     # bounds = jnp.zeros(unlogged_bounds.shape)
     # bounds = bounds.at[:, 1].set(10)
     # bounds = bounds.at[:, 0].set(-10)
     likelihood, _ = get_likelihood(
-        pathogen,
-        lockdown,
-        option1,
-        option2,
-        import_multiplier,
+        controls,
+        import_multiplier=import_multiplier,
         NAG=NAG,
         AGE_GROUPS=AGE_GROUPS,
         CENSUS_AGE_POP=CENSUS_AGE_POP,

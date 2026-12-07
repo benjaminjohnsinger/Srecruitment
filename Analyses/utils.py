@@ -10,6 +10,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pandas as pd
+from control_parameters import ControlParameters
 
 
 class FakeOpt:
@@ -42,8 +43,12 @@ class ModelParameters:
 
     def __post_init__(self):
         for name in (
-            "birth_rate", "relative_contact", "vax_rate",
-            "maternal_immunity", "import_strength", "obs_multiplier",
+            "birth_rate",
+            "relative_contact",
+            "vax_rate",
+            "maternal_immunity",
+            "import_strength",
+            "obs_multiplier",
         ):
             if getattr(self, name).shape[0] != self.full_points.shape[0]:
                 raise ValueError(
@@ -222,7 +227,16 @@ def pathogen_parameters(
     NAG=7,
     dedup=False,
     sac=True,
+    improved_covid_exclusion=False,
 ):
+    if improved_covid_exclusion and not skip_incidence:
+        from data_processing import validate_covid_exclusion_data
+
+        validate_covid_exclusion_data(dedup=dedup, sac=sac, hosp=hosp, NAG=NAG)
+        if incidence_data:
+            raise ValueError(
+                "Improved COVID exclusion is not available for legacy incidence files"
+            )
     ARRIVALS = jnp.asarray(
         np.genfromtxt("Data/Processed/arrivals_daily.csv", delimiter=",")
     )
@@ -276,7 +290,7 @@ def pathogen_parameters(
                         index_col=0,
                     ).values
                 )
-        else:
+        elif not improved_covid_exclusion and not skip_incidence:
             positives = jnp.asarray(
                 pd.read_csv(
                     "Data/Processed/KPSC_panel_RSV_positive_counts"
@@ -351,7 +365,7 @@ def pathogen_parameters(
                         index_col=0,
                     ).values
                 )
-        else:
+        elif not improved_covid_exclusion and not skip_incidence:
             positives = jnp.asarray(
                 pd.read_csv(
                     "Data/Processed/KPSC_panel_InfluenzaA_positive_counts"
@@ -426,7 +440,7 @@ def pathogen_parameters(
                         index_col=0,
                     ).values
                 )
-        else:
+        elif not improved_covid_exclusion and not skip_incidence:
             positives = jnp.asarray(
                 pd.read_csv(
                     "Data/Processed/KPSC_panel_InfluenzaB_positive_counts"
@@ -501,7 +515,7 @@ def pathogen_parameters(
                         index_col=0,
                     ).values
                 )
-        else:
+        elif not improved_covid_exclusion and not skip_incidence:
             positives = jnp.asarray(
                 pd.read_csv(
                     "Data/Processed/KPSC_panel_Parainfluenza3_positive_counts"
@@ -576,7 +590,7 @@ def pathogen_parameters(
                         index_col=0,
                     ).values
                 )
-        else:
+        elif not improved_covid_exclusion and not skip_incidence:
             positives = jnp.asarray(
                 pd.read_csv(
                     "Data/Processed/KPSC_panel_Adenovirus_positive_counts"
@@ -651,7 +665,7 @@ def pathogen_parameters(
                         index_col=0,
                     ).values
                 )
-        else:
+        elif not improved_covid_exclusion and not skip_incidence:
             positives = jnp.asarray(
                 pd.read_csv(
                     "Data/Processed/KPSC_panel_Metapneumovirus_positive_counts"
@@ -695,6 +709,13 @@ def pathogen_parameters(
         )
     if skip_incidence:
         return REC_UP, REC_SAME, IMPORT_STRENGTH, p_time_to_obs
+    if improved_covid_exclusion:
+        from data_processing import covid_exclusion_panel_counts
+
+        total_tests, positives = (
+            jnp.asarray(counts.values)
+            for counts in covid_exclusion_panel_counts(pathogen)
+        )
     # join positives and total_tests into a single array with shape (time, age_group, 2)
     if not incidence_data:
         data = jnp.stack((total_tests, positives), axis=-1)
@@ -712,9 +733,9 @@ from Parameters.times_and_contacts import TT as defaultTT
 def x_to_params(
     x,
     pathogen,
-    lockdown,
-    option1,
-    option2,
+    lockdown=None,
+    option1=None,
+    option2=None,
     fixed_params=None,
     import_multiplier=1e-9,
     end_date="2025-05-01",
@@ -731,6 +752,14 @@ def x_to_params(
     Multiply each new interaction contribution by the shared coupling_scale so
     the existing burn-in schedule ramps all enabled interactions together.
     """
+    if isinstance(pathogen, ControlParameters):
+        if any(value is not None for value in (lockdown, option1, option2)):
+            raise ValueError(
+                "Do not combine ControlParameters with legacy option strings"
+            )
+        if pathogen.fixed_age_index is not None and pathogen.fixed_age_index >= NAG:
+            raise ValueError("fixed_age_index must be less than NAG")
+        pathogen, lockdown, option1, option2 = pathogen.legacy_options()
     true_NAG = 7
     if "months" in option1:
         NAG = true_NAG = 65
@@ -851,7 +880,9 @@ def x_to_params(
         if len(values) < len(FULL_POINTS):
             missing = len(FULL_POINTS) - len(values)
             repeats = (missing + min(365, len(values)) - 1) // min(365, len(values))
-            values = jnp.concatenate((values, jnp.tile(values[-365:], repeats)[:missing]))
+            values = jnp.concatenate(
+                (values, jnp.tile(values[-365:], repeats)[:missing])
+            )
         return values[: len(FULL_POINTS)]
 
     BIRTH_RATE = match_full_period(BIRTH_RATE)
@@ -948,7 +979,7 @@ def x_to_params(
             1, MATERNAL_IMMUNITY + rsv_maternal_immunity(FULL_POINTS).reshape(-1, 1)
         )
     if "pathogen" not in option1:
-        if lockdown == "Default":
+        if lockdown.split("ODip", 1)[0] == "Default":
             FF = defaultFF
             TT = defaultTT
             PIECEWISE_CONTACT = jax.vmap(
@@ -959,7 +990,7 @@ def x_to_params(
                 + SEASONALITY
                 * jnp.cos(2 * jnp.pi * ((FULL_POINTS - 274) / 365 - OFFSET))
             )
-        elif lockdown == "FlexStepwise":
+        elif lockdown.split("ODip", 1)[0] == "FlexStepwise":
             TT = jnp.array(
                 [
                     date_to_t(EPOCH),
@@ -1261,7 +1292,8 @@ def x_to_params(
         )
     elif "ODipp" in lockdown:
         match = re.search(r"ODipp(\d+)", lockdown)
-        minimum = int(match.group(1)) / (10 ** len(match.group(1)))
+        digits = match.group(1)
+        minimum = 1.0 if digits == "1000" else int(digits) / (10 ** len(digits))
         FO = minimum + (1 - minimum) * FF[1]
         dipdates = jnp.array(
             [date_to_t(EPOCH), date_to_t("2021-12-15"), date_to_t("2022-03-01")]
@@ -1299,16 +1331,17 @@ def x_to_params(
         true_OBS_AGE = jnp.zeros(true_NAG)
         NAG = 7 + ("split" in option1)
     if ("maxagep" in option2) & ("dynamic" not in option1):
-        if ("RSV" in pathogen) and not ("old" in option2):
-            fixed_age_index = 0
-        elif "fixage" in option2:
+        if "fixage" in option2:
             match = re.search(r"fixage(\d+)", option2)
             fixed_age_index = int(match.group(1))
+        elif ("RSV" in pathogen) and not ("old" in option2):
+            fixed_age_index = 0
         else:
             fixed_age_index = NAG - 1
         # search for numbers after maxagep in option2, that number divided by 100 is the value of OBS_AGE for the fixed age group
         match = re.search(r"maxagep(\d+)", option2)
-        obs_age_max = int(match.group(1)) / (10 ** len(match.group(1)))
+        digits = match.group(1)
+        obs_age_max = 1.0 if digits == "1000" else int(digits) / (10 ** len(digits))
         OBS_AGE = jnp.array([0.0] * NAG)
         OBS_AGE = OBS_AGE.at[fixed_age_index].set(obs_age_max)
         # at all other indexes, use x[n:n+NAG-1] in order
@@ -1548,7 +1581,15 @@ def x_to_params(
         return params
 
 
-def parameters_names_bounds(pathogen, lockdown, option1, option2, NAG=7):
+def parameters_names_bounds(pathogen, lockdown=None, option1=None, option2=None, NAG=7):
+    if isinstance(pathogen, ControlParameters):
+        if any(value is not None for value in (lockdown, option1, option2)):
+            raise ValueError(
+                "Do not combine ControlParameters with legacy option strings"
+            )
+        if pathogen.fixed_age_index is not None and pathogen.fixed_age_index >= NAG:
+            raise ValueError("fixed_age_index must be less than NAG")
+        pathogen, lockdown, option1, option2 = pathogen.legacy_options()
     bounds_dict = {"WANE2": [0, 1e-2]}
     if "seasp" not in option2:
         bounds_dict["SEASONALITY"] = [0, 1]
@@ -1666,7 +1707,7 @@ def parameters_names_bounds(pathogen, lockdown, option1, option2, NAG=7):
             bounds_dict["F1"] = bounds_dict["F2"] = bounds_dict["F3"] = bounds_dict[
                 "F4"
             ] = [0, 1]
-        elif (lockdown != "Taube") and (lockdown != "Default"):
+        elif (lockdown != "Taube") and (lockdown.split("ODip", 1)[0] != "Default"):
             bounds_dict["DT1"] = bounds_dict["DT2"] = bounds_dict["DT3"] = bounds_dict[
                 "F1"
             ] = bounds_dict["F2"] = bounds_dict["F3"] = bounds_dict["F4"] = [0, 1]
@@ -1750,15 +1791,24 @@ def parameters_names_bounds(pathogen, lockdown, option1, option2, NAG=7):
 
 def parameters_from_DE(
     pathogen,
-    lockdown,
-    option1,
-    option2,
-    seed,
+    lockdown=None,
+    option1=None,
+    option2=None,
+    seed=None,
     lockdown_x=None,
     import_multiplier=1e-9,
     NAG=7,
     dedup=True,
 ):
+    if isinstance(pathogen, ControlParameters):
+        if any(value is not None for value in (lockdown, option1, option2)):
+            raise ValueError(
+                "Do not combine ControlParameters with legacy option strings"
+            )
+        dedup = pathogen.deduplicate
+        pathogen, lockdown, option1, option2 = pathogen.legacy_options()
+    if seed is None:
+        raise ValueError("seed is required")
     base_path = "Data/Processed/results" + str(seed)[:6] + "/"
     filename_pattern = pathogen + lockdown + option1 + option2 + str(seed) + ".pickle"
     opt = None
@@ -1810,14 +1860,21 @@ def parameters_from_DE(
     else:
         from Parameters.census_population import AGING_RATE
     REC_UP, REC_SAME, IMPORT_STRENGTH, p_time_to_obs, tests = pathogen_parameters(
-        pathogen, import_multiplier=import_multiplier, NAG=NAG, dedup=dedup
+        pathogen,
+        import_multiplier=import_multiplier,
+        NAG=NAG,
+        dedup=dedup,
+        sac=("sac" in option1),
+        improved_covid_exclusion=("cvx" in option1),
     )
     CONTACT_MATRIX = jnp.asarray(
         pd.read_csv(
             "Data/Processed/contact_matrices/KP"
             + ["", "_split"]["split" in option1]
             + ["", "_sac"]["sac" in option1]
-            + "_contact_all_US_Census.csv",
+            + "_contact_all_"
+            + ["US_Census", "Mistry"]["mty" in option1]
+            + ".csv",
             delimiter=",",
             header=None,
         ).values
@@ -1863,7 +1920,15 @@ def parameters_from_DE(
     return params, param_names, bounds, tests, p_time_to_obs
 
 
-def load_optimization_results(prefix, pathogen, seed, lockdown, option1, option2):
+def load_optimization_results(
+    prefix, pathogen, seed, lockdown=None, option1=None, option2=None
+):
+    if isinstance(pathogen, ControlParameters):
+        if any(value is not None for value in (lockdown, option1, option2)):
+            raise ValueError(
+                "Do not combine ControlParameters with legacy option strings"
+            )
+        pathogen, lockdown, option1, option2 = pathogen.legacy_options()
     if re.search(r"\d{6}", lockdown):
         lockdown_search = "FlexStepwise"
     else:
@@ -1961,15 +2026,22 @@ import glob
 def load_mcmc_chain(
     pathogen,
     seed,
-    lockdown,
-    option1,
-    option2,
+    lockdown=None,
+    option1=None,
+    option2=None,
     prefix="",
     prune=0,
     just_chain=False,
     betat=False,
     lhs=False,
+    n_walkers=None,
 ):
+    if isinstance(pathogen, ControlParameters):
+        if any(value is not None for value in (lockdown, option1, option2)):
+            raise ValueError(
+                "Do not combine ControlParameters with legacy option strings"
+            )
+        pathogen, lockdown, option1, option2 = pathogen.legacy_options()
     base_name = f"{pathogen}_{lockdown}_{option1}_{option2}_{seed}"
     p_mid = prefix if prefix else "*"
     betat_suffix = "_betat" if betat else ""
@@ -1992,14 +2064,15 @@ def load_mcmc_chain(
             f"Outputs/mcmc_samples_DE*ove_{p_mid}{base_name}{suffix}_refined.csv",
         )
     ]
-    print(patterns)
     filepath_chain = next((m for p in patterns for m in glob.glob(p)), None)
     if not filepath_chain:
         print(f"Results file not found for {base_name}")
+        print(patterns)
         return None
     filepath_logprob = filepath_chain.replace("mcmc_samples_", "mcmc_log_prob_")
 
-    n_walkers = 32 if "DESnooker" in filepath_chain else 64
+    if n_walkers is None:
+        n_walkers = 32 if "DESnooker" in filepath_chain else 64
     start_idx = prune * n_walkers
 
     try:
@@ -2024,7 +2097,14 @@ def load_mcmc_chain(
 
 
 def load_random_mcmc_result(
-    pathogen, seed, lockdown, option1, option2, prefix="", prune=0, n_walkers=64
+    pathogen,
+    seed,
+    lockdown=None,
+    option1=None,
+    option2=None,
+    prefix="",
+    prune=0,
+    n_walkers=64,
 ):
     _, chain, logprobs = load_mcmc_chain(
         pathogen,
@@ -2044,8 +2124,23 @@ def load_random_mcmc_result(
 
 # unified x from DE, i.e. x is same length regardless of model options. assume option2=flexage, lockdown=FlexStepwise
 def consistent_x_from_DE(
-    pathogen, lockdown, option1, option2, seed, prefix="", NAG=7, x_DE=None
+    pathogen,
+    lockdown=None,
+    option1=None,
+    option2=None,
+    seed=None,
+    prefix="",
+    NAG=7,
+    x_DE=None,
 ):
+    if isinstance(pathogen, ControlParameters):
+        if any(value is not None for value in (lockdown, option1, option2)):
+            raise ValueError(
+                "Do not combine ControlParameters with legacy option strings"
+            )
+        pathogen, lockdown, option1, option2 = pathogen.legacy_options()
+    if seed is None:
+        raise ValueError("seed is required")
     if x_DE is None:
         _, x_DE, _ = load_optimization_results(
             prefix, pathogen, seed, lockdown, option1, option2
@@ -2066,7 +2161,7 @@ def consistent_x_from_DE(
             or "ExponentialInOutODip" in lockdown
         )
         + 3 * (lockdown == "Sigmoid" or lockdown == "ExponentialByAge")
-        + 4 * (lockdown == "RSV0415" or lockdown == "FlexStepwise")
+        + 4 * (lockdown == "RSV0415" or lockdown.split("ODip", 1)[0] == "FlexStepwise")
         + NAG
     )
     x_consistent = x_consistent.at[0:2].set([REC_UP[0], REC_UP[1]])  # REC
@@ -2109,7 +2204,7 @@ def consistent_x_from_DE(
         x_consistent = x_consistent.at[12:14].set(x_DE[n : n + 2])  # F1, R1
         n += 2
         obs_age_start = 14
-    if lockdown == "ExponentialFixed":
+    elif lockdown == "ExponentialFixed":
         x_consistent = x_consistent.at[12:14].set([0.2, 0.005])  # F1, R1
         obs_age_start = 12
     elif "ExponentialByAge" in lockdown:
@@ -2128,7 +2223,9 @@ def consistent_x_from_DE(
         x_consistent = x_consistent.at[12:16].set(x_DE[n : n + 4])  # F1, F2, F3, F4
         n += 4
         obs_age_start = 16
-    elif lockdown == "FlexStepwise":  # this should only happen for the RSV fit
+    elif (
+        lockdown.split("ODip", 1)[0] == "FlexStepwise"
+    ):  # this should only happen for the RSV fit
         x_consistent = x_consistent.at[12:16].set(
             [0.7761238, 0.9229197, 0.796961, 0.9991904]
         )
@@ -2136,12 +2233,10 @@ def consistent_x_from_DE(
         obs_age_start = 16
     if "maxagep" in option2:
         match = re.search(r"maxagep(\d+)", option2)
-        obs_age_max = int(match.group(1)) / (10 ** len(match.group(1)))
+        digits = match.group(1)
+        obs_age_max = 1.0 if digits == "1000" else int(digits) / (10 ** len(digits))
         OBS_AGE = jnp.zeros(NAG)
-        if ("RSV" in pathogen) and not ("old" in option2):
-            OBS_AGE = OBS_AGE.at[0].set(obs_age_max)
-            OBS_AGE = OBS_AGE.at[1:].set(obs_age_max * x_DE[n : n + NAG - 1])
-        elif "fixage" in option2:
+        if "fixage" in option2:
             match = re.search(r"fixage(\d+)", option2)
             fixed_age_index = int(match.group(1))
             OBS_AGE = OBS_AGE.at[:fixed_age_index].set(
@@ -2151,6 +2246,9 @@ def consistent_x_from_DE(
             OBS_AGE = OBS_AGE.at[fixed_age_index + 1 :].set(
                 obs_age_max * x_DE[n + fixed_age_index : n + NAG - 1]
             )
+        elif ("RSV" in pathogen) and not ("old" in option2):
+            OBS_AGE = OBS_AGE.at[0].set(obs_age_max)
+            OBS_AGE = OBS_AGE.at[1:].set(obs_age_max * x_DE[n : n + NAG - 1])
         else:
             OBS_AGE = OBS_AGE.at[:-1].set(obs_age_max * x_DE[n : n + NAG - 1])
             OBS_AGE = OBS_AGE.at[-1].set(obs_age_max)

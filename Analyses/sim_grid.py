@@ -11,8 +11,11 @@ import pickle
 import os
 import re
 import glob
+import hashlib
+import json
+from control_parameters import ControlParameters, FitSource, FitSourceSet, add_control_arguments, controls_from_args, load_analysis_sources
 
-from utils import consistent_x_from_DE, x_to_params, date_to_t, calculate_population_size, calculate_R0_from_values, load_mcmc_chain
+from utils import consistent_x_from_DE, x_to_params, date_to_t, calculate_population_size, calculate_R0_from_values, load_mcmc_chain, load_optimization_results, parameters_names_bounds
 from likelihood import run_simulation
 from data_processing import calculate_proportion_positive_incidence
 # from Parameters.times_and_contacts import PERIOD
@@ -102,26 +105,68 @@ def suppression_duration_by_age(obs_by_age, obs_summed_age, anchor_idx, threshol
 # ==========================================
 # DEFINE SAMPLING SPACE
 # ==========================================
-def parameter_space(good_simulations, NAG=7, n_samples=None):
+def simulation_options(pathogen_info):
+    if isinstance(pathogen_info, FitSource):
+        pathogen, lockdown, option1, option2 = pathogen_info.controls.legacy_options()
+        return pathogen, pathogen_info.seed, lockdown, option1, option2, pathogen_info.prune
+    if len(pathogen_info) == 3 and isinstance(pathogen_info[0], ControlParameters):
+        controls, seed, prune = pathogen_info
+        pathogen, lockdown, option1, option2 = controls.legacy_options()
+        return pathogen, seed, lockdown, option1, option2, prune
+    return pathogen_info
+
+
+def source_chain_flags(source, betat=None, lhs=None):
+    source_betat = source.betat if isinstance(source, FitSource) else False
+    source_lhs = source.lhs if isinstance(source, FitSource) else False
+    return (
+        source_betat if betat is None else betat,
+        source_lhs if lhs is None else lhs,
+    )
+
+
+def parameter_space(good_simulations, NAG=7, n_samples=None, betat=None, lhs=None, cross_immunity=None):
     """Extracts parameter sets from good simulations for use in sampling."""
+    if isinstance(good_simulations, FitSourceSet):
+        good_simulations.validate_shared("deduplicate", "improved_covid_exclusion", "school_age_children")
+        good_simulations.validate_distinct_pathogens()
     parameter_sets = []
+    def convert(pathogen, seed, lockdown, option1, option2, x):
+        match = re.search(r"ximm([a-z]{3})", option1)
+        source_cross = match.group(1) if match else None
+        if source_cross is not None and source_cross != cross_immunity:
+            raise ValueError(f"Source cross-immunity {source_cross} does not match the simulated model")
+        result = consistent_x_from_DE(pathogen, lockdown, option1, option2, seed, NAG=NAG, x_DE=x)
+        if cross_immunity is not None:
+            if source_cross is None:
+                strength = 0.0
+            else:
+                names, _ = parameters_names_bounds(pathogen, lockdown, option1, option2, NAG=NAG)
+                strength = x[names.index("XIMM")]
+            result = jnp.concatenate((result, jnp.asarray([strength])))
+        return result
+
     if n_samples is None:
         for pathogen_info in good_simulations:
-            pathogen, seed, lockdown, option1, option2, prune = pathogen_info
-            x = consistent_x_from_DE(pathogen, lockdown, option1, option2, seed, NAG=NAG)
+            pathogen, seed, lockdown, option1, option2, prune = simulation_options(pathogen_info)
+            _, fitted, _ = load_optimization_results("", pathogen, seed, lockdown, option1, option2)
+            x = convert(pathogen, seed, lockdown, option1, option2, fitted)
             parameter_sets.append(x)
     else:
         for pathogen_info in good_simulations:
-            pathogen, seed, lockdown, option1, option2, prune = pathogen_info
-            chain = load_mcmc_chain(pathogen, seed, lockdown, option1, option2, prune=prune, prefix="", just_chain=True)
+            pathogen, seed, lockdown, option1, option2, prune = simulation_options(pathogen_info)
+            source_betat, source_lhs = source_chain_flags(pathogen_info, betat, lhs)
+            chain = load_mcmc_chain(pathogen, seed, lockdown, option1, option2, prune=prune, prefix="", just_chain=True, betat=source_betat, lhs=source_lhs)
+            if chain is None or chain.ndim != 2 or not len(chain):
+                raise ValueError(f"No usable MCMC samples for {pathogen}; check the source settings and prune count")
             # draw n_samples randomly from the chain
             sampled_xs = chain[np.random.choice(chain.shape[0], size=n_samples, replace=True)]
-            consistent_xs = jax.vmap(lambda x: consistent_x_from_DE(pathogen, lockdown, option1, option2, seed, NAG=NAG, x_DE=x))(sampled_xs)
+            consistent_xs = jax.vmap(lambda x: convert(pathogen, seed, lockdown, option1, option2, x))(sampled_xs)
             parameter_sets.append(consistent_xs.T)
     parameter_sets = jnp.array(parameter_sets)
     return(parameter_sets)
     
-def lh_sampling(parameter_sets, n_samples, dimension=None):
+def lh_sampling(parameter_sets, n_samples, dimension=None, seed=None):
     """Generates samples from the parameter space using Latin Hypercube Sampling.
     Args:
         parameter_sets: Array of shape (n_pathogens, n_parameters) OR 
@@ -187,7 +232,7 @@ def lh_sampling(parameter_sets, n_samples, dimension=None):
     else:
         # Sample from higher-dimensional faces or full simplex
         # Create Latin Hypercube sampler for the specified dimension
-        sampler = qmc.LatinHypercube(d=dimension)
+        sampler = qmc.LatinHypercube(d=dimension, seed=seed)
         
         # Generate samples in simplex coordinates
         lhs_samples = sampler.random(n=n_samples)
@@ -272,6 +317,10 @@ def worker(args):
         - Suppression length in days by age group (shape: n_seasons x NAG, repeated each season)
     """
     sample, lockdown, POINTS, STATE0, p_time_to_obs, option1, option2, NAG = args
+    if isinstance(lockdown, ControlParameters):
+        if option1 is not None or option2 is not None:
+            raise ValueError("Do not combine ControlParameters with legacy option strings")
+        _, lockdown, option1, option2 = lockdown.legacy_options()
     params = x_to_params(sample, "sim", lockdown, option1+"mimmwane", option2+"nr", NAG=NAG)
     solution = run_simulation(params, STATE0, int(POINTS[-1]), POINTS, NAG=NAG)
     # find total observed infections each season in each age group
@@ -634,10 +683,17 @@ def extract_target_values(all_results, outcome, **kwargs):
         return jax.vmap(lambda x: x[9, 5:, -1].max(axis=0)/x[9, :5, -1].max(axis=0))(all_results)
     return jax.jit(jax.vmap(lambda x: time_to_rebound(x, kwargs.get('threshold_factor', 1/2))))(all_results) / 365
 
-def extract_target_value_from_data(pathogen, outcome, aggregation="D", NAG=7):
+def extract_target_value_from_data(pathogen, outcome, aggregation="D", NAG=7,
+                                   dedup=True, sac=True, improved_covid_exclusion=False):
+    if isinstance(pathogen, ControlParameters):
+        controls = pathogen
+        pathogen = controls.pathogen.full_name
+        dedup = controls.deduplicate
+        sac = controls.school_age_children
+        improved_covid_exclusion = controls.improved_covid_exclusion
     print("pathogen:", pathogen)
-    incidence = jnp.array(calculate_proportion_positive_incidence(pathogen, aggregation=aggregation, window_size=1, weighting_factor=0, sum_age_groups=False, save_counts=False, hosp=True, return_counts=True, pp_only=False, dedup=True, sac=True, NAG=NAG).values)
-    incidence_summed_age = jnp.array(calculate_proportion_positive_incidence(pathogen, aggregation=aggregation, window_size=1, weighting_factor=0, sum_age_groups=True, save_counts=False, hosp=True, return_counts=True, pp_only=False, dedup=True, sac=True, NAG=NAG)["Total"].values)
+    incidence = jnp.array(calculate_proportion_positive_incidence(pathogen, aggregation=aggregation, window_size=1, weighting_factor=0, sum_age_groups=False, save_counts=False, hosp=True, return_counts=True, pp_only=False, dedup=dedup, sac=sac, NAG=NAG, improved_covid_exclusion=improved_covid_exclusion).values)
+    incidence_summed_age = jnp.array(calculate_proportion_positive_incidence(pathogen, aggregation=aggregation, window_size=1, weighting_factor=0, sum_age_groups=True, save_counts=False, hosp=True, return_counts=True, pp_only=False, dedup=dedup, sac=sac, NAG=NAG, improved_covid_exclusion=improved_covid_exclusion)["Total"].values)
     # pad with zeros: 14 days at the start, then enough at the end to complete full years
     pad_start = 14
     pad_end = (365 - ((len(incidence) + pad_start) % 365)) % 365
@@ -787,7 +843,7 @@ def add_pathogen_labels(ax, good_simulations, p1=0, p2=8, NAG=7, color=None, r0_
     if color is None:
         color = ["white"] * len(good_simulations)
     for i, pathogen_info in enumerate(good_simulations):
-        pathogen, seed, lockdown, option1, option2, prune = pathogen_info
+        pathogen, seed, lockdown, option1, option2, prune = simulation_options(pathogen_info)
         x = consistent_x_from_DE(pathogen, lockdown, option1, option2, seed, NAG=NAG, prefix="emcee_median_")
         if p1 == 0:
             val1 = r0_base * x[2] / x[0]
@@ -815,18 +871,39 @@ def add_extra_pathogens(ax):
 # PIPELINE FUNCTIONS
 # ==========================================
 def run_simulation_pipeline(good_simulations, lockdown, POINTS, STATE0, p_time_to_obs, option1, option2, NAG=7,
-                            seed=251118, n_samples=80000, dimension=2, chunk_size=40000, run_save_path=None):
+                            seed=251118, n_samples=80000, dimension=2, chunk_size=40000, run_save_path=None,
+                            source_betat=None, source_lhs=None):
     """Handles parameter sampling, environment setup, and executes simulation chunks."""
+    controls = lockdown if isinstance(lockdown, ControlParameters) else None
+    if controls is not None:
+        if option1 is not None or option2 is not None:
+            raise ValueError("Do not combine ControlParameters with legacy option strings")
+        _, lockdown, option1, option2 = controls.legacy_options()
     print(f"Running simulation pipeline with lockdown={lockdown}, option1={option1}, option2={option2}, NAG={NAG}, seed={seed}")
     start_time = time.time()
-    parameter_sets = parameter_space(good_simulations, NAG=NAG, n_samples=n_samples)
+    np.random.seed(seed)
+    match = re.search(r"ximm([a-z]{3})", option1)
+    cross_immunity = match.group(1) if match else None
+    parameter_sets = parameter_space(good_simulations, NAG=NAG, n_samples=n_samples, betat=source_betat, lhs=source_lhs, cross_immunity=cross_immunity)
     print(f"Parameter space generated in {time.time() - start_time} seconds. Sampling {n_samples} points in {dimension}D space...")
     start_time = time.time()
-    samples = lh_sampling(parameter_sets, n_samples, dimension=dimension)
+    samples = lh_sampling(parameter_sets, n_samples, dimension=dimension, seed=seed)
     print(f"Samples generated in {time.time() - start_time} seconds.")
 
     if run_save_path is None:
-        run_save_path = f"Outputs/sim_grid_lh_n{n_samples}_chunk{chunk_size}_seed{seed}_lockdown{lockdown}_{dimension}d"
+        if controls is not None:
+            flags = [source_chain_flags(source, source_betat, source_lhs) for source in good_simulations]
+            flags_key = list(flags[0]) if all(flag == flags[0] for flag in flags) else [list(flag) for flag in flags]
+            source_key = json.dumps(
+                [list(simulation_options(source)) for source in good_simulations]
+                + [flags_key],
+                separators=(",", ":"),
+            )
+            source_hash = hashlib.sha256(source_key.encode()).hexdigest()[:12]
+            suffix = f"_{option1}_{option2}_sources{source_hash}"
+        else:
+            suffix = ""
+        run_save_path = f"Outputs/sim_grid_lh_n{n_samples}_chunk{chunk_size}_seed{seed}_lockdown{lockdown}{suffix}_{dimension}d"
     os.makedirs(run_save_path, exist_ok=True)
     with open(os.path.join(run_save_path, "samples.pickle"), "wb") as f: pickle.dump(np.asarray(samples), f)
 
@@ -889,7 +966,18 @@ def generate_2d_heatmap_plot(ax, run_save_path, good_simulations, NAG=7, p1=0, p
 
     if outcome in ["time_to_rebound", "relative_size", "age_ratio", "age_time_shift", "suppression_length"] or "suppression_length_in_group_" in outcome:
         if pathogen_vals is None:
-            pathogen_vals = jnp.asarray([extract_target_value_from_data(pathogen, outcome=outcome, NAG=NAG) for pathogen in [good_simulations[i][0] for i in range(len(good_simulations))]])
+            pathogen_vals = jnp.asarray([
+                extract_target_value_from_data(
+                    info.controls if isinstance(info, FitSource) else (
+                        info[0] if isinstance(info[0], ControlParameters) else simulation_options(info)[0]
+                    ),
+                    outcome=outcome, NAG=NAG,
+                    dedup="dedup" in simulation_options(info)[3],
+                    sac="sac" in simulation_options(info)[3],
+                    improved_covid_exclusion="cvx" in simulation_options(info)[3],
+                )
+                for info in good_simulations
+            ])
         if log:
             pathogen_vals = jnp.log(pathogen_vals)
         pathogen_colors = cm.viridis((pathogen_vals - np.nanmin(valid_targets)) / (np.nanmax(valid_targets) - np.nanmin(valid_targets)))
@@ -912,7 +1000,7 @@ def generate_best_fit_plot(ax, good_simulations, p1=0, p2=8, NAG=7, r0_base=15):
     
     val1, val2 = np.zeros(len(good_simulations)), np.zeros(len(good_simulations))
     for i, pathogen_info in enumerate(good_simulations):
-        pathogen, seed, lockdown, option1, option2, prune = pathogen_info
+        pathogen, seed, lockdown, option1, option2, prune = simulation_options(pathogen_info)
         x = consistent_x_from_DE(pathogen, lockdown, option1, option2, seed)
         if p1 == 0:
             val1[i] = r0_base * x[2] / x[0]
@@ -1044,7 +1132,7 @@ def plot_outcome_along_linear_combination(
     # Using the same extraction method as generate_best_fit_plot
     val1, val2 = np.zeros(len(good_simulations)), np.zeros(len(good_simulations))
     for i, pathogen_info in enumerate(good_simulations):
-        pathogen, seed, lockdown, option1, option2, prune = pathogen_info
+        pathogen, seed, lockdown, option1, option2, prune = simulation_options(pathogen_info)
         x = consistent_x_from_DE(pathogen, lockdown, option1, option2, seed)
         if p1 == 0:
             val1[i] = 13.88 * x[2] / x[0]
@@ -1158,22 +1246,54 @@ def plot_outcome_along_linear_combination(
 
 PARAM_SCALING = np.array([1, 1, 1, 1, 1, 1e-2, 1e-2, -1, -1, -1, -1, 1, 1, 1e-2, 1e-2, 1e-2, 1e-2, 1e-2, 1e-2, 1e-2, 1e-2])
 if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Run the multi-pathogen simulation grid.")
+    add_control_arguments(parser)
+    parser.add_argument("--config", default="Analyses/analysis_config.toml", help="Source configuration (default: %(default)s)")
+    parser.add_argument("--fit_set", help="Named grid fit set from the config (default: sim_grid.sources)")
+    parser.add_argument("--seed", type=int, default=260728, help="Random seed (default: %(default)s)")
+    parser.add_argument("--n_samples", type=int, default=80000, help="Grid samples (default: %(default)s)")
+    parser.add_argument("--dimension", type=int, default=2, help="Simplex dimension (default: %(default)s)")
+    parser.add_argument("--chunk_size", type=int, default=10000, help="Simulations per chunk (default: %(default)s)")
+    parser.add_argument("--source_betat", action="store_true", default=None, help="Override all source chains to use transformed beta.")
+    parser.add_argument("--source_lhs", action="store_true", default=None, help="Override all source chains to use Latin hypercube initialization.")
+    args = parser.parse_args()
+    try:
+        controls = controls_from_args(args)
+        good_simulations = load_analysis_sources(args.config, "sim_grid", args.fit_set)
+        good_simulations.validate_shared("deduplicate", "improved_covid_exclusion", "school_age_children")
+        good_simulations.validate_distinct_pathogens()
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
+    if controls.flex_age_proportion is None:
+        parser.error("the simulation grid requires --flex_age_proportion")
+    if controls.lockdown_type.value != "Exponential":
+        parser.error("the simulation grid requires Exponential lockdown")
+    if any(source.controls.fixed_age_index is not None and source.controls.fixed_age_index >= 7 for source in good_simulations):
+        parser.error("A source fixed_age_index exceeds the number of age groups")
+    if controls.mistry_population and not controls.school_age_children:
+        parser.error("Mistry demographics require seven school-age groups")
+    if args.n_samples <= 0 or args.chunk_size <= 0:
+        parser.error("--n_samples and --chunk_size must be positive")
     plt.rcParams.update({'font.size': 11, 'font.family': 'serif', 'font.serif': ['Palatino']})
 
-    seed = 260728
-    option1 = "dedupsac"
+    seed = args.seed
+    _, lockdown, option1, option2 = controls.legacy_options()
     NAG = 7 + ("split" in option1)
     if "split" in option1:
         from Parameters.census_population import CENSUS_AGE_POP_split as CENSUS_AGE_POP
         from Parameters.census_population import MEDIAN_AGE_split as MEDIAN_AGE
     if "sac" in option1:
-        from Parameters.census_population import CENSUS_AGE_POP_sac as CENSUS_AGE_POP
+        if "mty" in option1:
+            from Parameters.census_population import MISTRY_AGE_POP_sac as CENSUS_AGE_POP
+        else:
+            from Parameters.census_population import CENSUS_AGE_POP_sac as CENSUS_AGE_POP
         from Parameters.census_population import MEDIAN_AGE_sac as MEDIAN_AGE
     else:
         from Parameters.census_population import CENSUS_AGE_POP
         from Parameters.census_population import MEDIAN_AGE
-    option2 = "flexagep05"
-    CONTACT_MATRIX = jnp.asarray(pd.read_csv('Data/Processed/contact_matrices/KP'+['', '_mod']["cmod" in option2]+['', '_split'][NAG>7]+['', '_sac']["sac" in option1]+'_contact_all_US_Census.csv', delimiter=',', header=None).values)
+    CONTACT_MATRIX = jnp.asarray(pd.read_csv('Data/Processed/contact_matrices/KP'+['', '_mod']["cmod" in option2]+['', '_split'][NAG>7]+['', '_sac']["sac" in option1]+'_contact_all_'+['US_Census', 'Mistry']["mty" in option1]+'.csv', delimiter=',', header=None).values)
     p_time_to_obs = jnp.asarray(pd.read_csv("Data/Processed/Influenza_A_incubation_admittance_distribution.csv", delimiter=',', header=None).values)
     PERIOD = pd.date_range(start=pd.to_datetime('2015-09-17'), end=pd.to_datetime('2025-09-17'), freq='D')
     POINTS = np.array(date_to_t(PERIOD))
@@ -1185,12 +1305,9 @@ if __name__ == "__main__":
     STATE0 = STATE0.flatten()
     STATE0 = jnp.concatenate((jnp.array([0]), STATE0))
 
-    lockdown = "ExponentialODipp25"
-    pathogens = ["RSV","Metapneumovirus","Parainfluenza3","Adenovirus","InfluenzaA","InfluenzaB",]
-    option2s = ["maxagep028","fixage0maxagep006","maxagep004","maxagep003","maxagep035","maxagep035",]
-    seeds = [260612, 260622, 260612, 260612, 260612, 260612,]
-    pruners = [100, 100, 2000, 2000, 100, 100,]
-    good_simulations = [[pathogens[i], seeds[i], lockdown, option1, option2s[i], pruners[i]] for i in range(len(pathogens))]
+    pathogens = [source.controls.pathogen.full_name for source in good_simulations]
+    seeds = [source.seed for source in good_simulations]
+    pruners = [source.prune for source in good_simulations]
     
     r0_base = calculate_R0_from_values(1, 1, CONTACT_MATRIX, CENSUS_AGE_POP, jnp.zeros(NAG))
     # Parameter scaling factors used in the model
@@ -1207,8 +1324,9 @@ if __name__ == "__main__":
     # # plt.savefig("Figures/line_of_best_fit_ExponentialODipLinearsac.png", dpi=300)
     # # # print("NAG", NAG)
     # run_save_path = "Outputs/sim_grid_lh_n40000_chunk10000_seed260612_lockdownExponentialODipp25_2d"
-    run_save_path = run_simulation_pipeline(good_simulations, lockdown, POINTS, STATE0, p_time_to_obs, option1, option2, NAG=NAG,
-                                            seed=seed, n_samples=80000, dimension=2, chunk_size=10000,
+    run_save_path = run_simulation_pipeline(good_simulations, controls, POINTS, STATE0, p_time_to_obs, None, None, NAG=NAG,
+                                            seed=seed, n_samples=args.n_samples, dimension=args.dimension, chunk_size=args.chunk_size,
+                                            source_betat=args.source_betat, source_lhs=args.source_lhs,
                                             # run_save_path=run_save_path
                                             )           
     # # print(run_save_path)

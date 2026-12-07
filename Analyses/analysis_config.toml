@@ -1,0 +1,133 @@
+[sim_grid.defaults]
+betat = false
+lhs = false
+improved_covid_exclusion = false
+mistry_population = false
+beta_binomial_overdispersion = false
+immunity_constraints = true
+
+[[sim_grid.sources]]
+pathogen = "RSV"
+max_age_proportion = 0.028
+seed = 260612
+prune = 100
+
+[[sim_grid.sources]]
+pathogen = "Metapneumovirus"
+max_age_proportion = 0.006
+fixed_age_index = 0
+seed = 260622
+prune = 100
+
+[[sim_grid.sources]]
+pathogen = "Parainfluenza3"
+max_age_proportion = 0.004
+seed = 260612
+prune = 2000
+
+[[sim_grid.sources]]
+pathogen = "Adenovirus"
+max_age_proportion = 0.003
+seed = 260612
+prune = 2000
+
+[[sim_grid.sources]]
+pathogen = "InfluenzaA"
+max_age_proportion = 0.035
+seed = 260612
+prune = 100
+
+[[sim_grid.sources]]
+pathogen = "InfluenzaB"
+max_age_proportion = 0.035
+seed = 260612
+prune = 100
+
+[plotting.defaults]
+improved_covid_exclusion = false
+immunity_constraints = true
+betat = false
+lhs = false
+mistry_population = false
+beta_binomial_overdispersion = false
+
+[[plotting.sources]]
+pathogen = "RSV"
+max_age_proportion = 0.028
+seed = 260612
+prune = 100
+
+[[plotting.sources]]
+pathogen = "Metapneumovirus"
+max_age_proportion = 0.006
+fixed_age_index = 0
+seed = 260622
+prune = 3000
+
+[[plotting.sources]]
+pathogen = "Parainfluenza3"
+max_age_proportion = 0.004
+seed = 260612
+prune = 2000
+
+[[plotting.sources]]
+pathogen = "Adenovirus"
+max_age_proportion = 0.003
+seed = 260612
+prune = 2200
+
+[[plotting.sources]]
+pathogen = "InfluenzaA"
+max_age_proportion = 0.035
+seed = 260612
+prune = 100
+
+[[plotting.sources]]
+pathogen = "InfluenzaB"
+max_age_proportion = 0.035
+seed = 260612
+prune = 100
+
+# Select this example with: python Analyses/plotting.py --fit_set bbmty
+# Named sets inherit [plotting.defaults] and may supply their own defaults.
+[plotting.sets.bbmty.defaults]
+betat = true
+mistry_population = true
+beta_binomial_overdispersion = true
+
+[[plotting.sets.bbmty.sources]]
+pathogen = "RSV"
+max_age_proportion = 0.028
+seed = 260612
+prune = 100
+
+[[plotting.sets.bbmty.sources]]
+pathogen = "Metapneumovirus"
+max_age_proportion = 0.006
+fixed_age_index = 0
+seed = 260622
+prune = 100
+
+[[plotting.sets.bbmty.sources]]
+pathogen = "Parainfluenza3"
+max_age_proportion = 0.004
+seed = 260612
+prune = 100
+
+[[plotting.sets.bbmty.sources]]
+pathogen = "Adenovirus"
+max_age_proportion = 0.003
+seed = 260612
+prune = 300
+
+[[plotting.sets.bbmty.sources]]
+pathogen = "InfluenzaA"
+max_age_proportion = 0.035
+seed = 260612
+prune = 0
+
+[[plotting.sets.bbmty.sources]]
+pathogen = "InfluenzaB"
+max_age_proportion = 0.035
+seed = 260612
+prune = 0

@@ -8,6 +8,47 @@ from Parameters.census_population import *
 
 ################ Data processing functions ################
 
+
+def validate_covid_exclusion_data(*, dedup, sac, hosp, NAG, detrend=False, salvage=True):
+    if not (dedup and sac and hosp and NAG == 7 and not detrend and salvage):
+        raise ValueError(
+            "Improved COVID exclusion requires deduplicated, seven-group school-age, "
+            "hospitalization-day panel data without detrending."
+        )
+
+
+def covid_exclusion_panel_counts(pathogen):
+    """Load daily panel counts aligned with the COVID-exclusion hospitalization rates."""
+    from Parameters.census_population import AGE_GROUP_NAMES_sac
+
+    counts = pd.read_csv(
+        "Data/Processed/KPSC_ARI_hospitalized_pathogen_panel_test_counts_by_hosp_day_pathogen_age_group_sac_dedup_cvx.csv",
+        parse_dates=["Hospitalization date"],
+    )
+    counts = counts[counts["pathogen"] == pathogen]
+    if counts.empty:
+        raise ValueError(f"No improved COVID-exclusion panel data for {pathogen}")
+    rates = pd.read_csv(
+        "Data/Processed/KPSC_ARI_nonCOVID_hospitalization_rates_by_day_age_group_sac_dedup_cvx.csv",
+        index_col=0,
+        parse_dates=True,
+    )
+    dates = pd.date_range(counts["Hospitalization date"].min(), counts["Hospitalization date"].max())
+    if not dates.isin(rates.index).all() or not dates.isin(counts["Hospitalization date"]).all():
+        raise ValueError(f"Incomplete improved COVID-exclusion dates for {pathogen}")
+    result = []
+    for kind in ("Total", "Positive"):
+        selected = counts[counts["result_type"] == kind]
+        if selected.empty:
+            raise ValueError(f"No {kind} panel counts for {pathogen}")
+        pivot = selected.pivot_table(
+            index="Hospitalization date", columns="age_group", values="count",
+            aggfunc="sum", fill_value=0,
+        )
+        result.append(pivot.reindex(index=dates, columns=AGE_GROUP_NAMES_sac, fill_value=0).fillna(0))
+    return result
+
+
 ##### function to calculate proportion positive tests for a given pathogen in a moving window, and multiply by population-proportional incidence of ARI hospitalizations ######
 # daily_hospitalization_rates = pd.read_csv('Data/Processed/KPSC_ARI_hospitalization_rates_by_day_age_group.csv',index_col=0,parse_dates=True)
 
@@ -33,7 +74,12 @@ def calculate_proportion_positive_incidence(
     NAG=7,
     censor=False,
     return_ci=False,
+    improved_covid_exclusion=False,
 ):
+    if improved_covid_exclusion:
+        validate_covid_exclusion_data(
+            dedup=dedup, sac=sac, hosp=hosp, NAG=NAG, detrend=detrend, salvage=salvage
+        )
     if cum_sum and sum_age_groups:
         print(
             "Warning: sum_age_groups ignored because cum_sum is True (the final column will represent the total sum)."
@@ -74,6 +120,7 @@ def calculate_proportion_positive_incidence(
                 "Data/Processed/KPSC_ARI_nonCOVID_hospitalizations_by_day_age_group"
                 + ["", "_sac"][sac]
                 + ["", "_dedup"][dedup]
+                + ["", "_cvx"][improved_covid_exclusion]
                 + ".csv",
                 index_col=0,
                 parse_dates=True,
@@ -97,7 +144,8 @@ def calculate_proportion_positive_incidence(
                 + "_day_pathogen_age_group"
                 + ["", "_sac"][sac]
                 + ["", "_dedup"][dedup]
-                + ["", "_EV"][pathogen == "Enterovirus"]
+                + ["", "_EV"][pathogen == "Enterovirus" and not improved_covid_exclusion]
+                + ["", "_cvx"][improved_covid_exclusion]
                 + ".csv",
                 index_col=0,
                 parse_dates=True,
@@ -198,6 +246,7 @@ def calculate_proportion_positive_incidence(
             + ["", "_sac"][sac]
             + ["", "_dedup"][dedup]
             + ["", "_cumulative"][cum_sum]
+            + ["", "_cvx"][improved_covid_exclusion]
             + ".csv",
             header=False,
             index=False,
@@ -209,6 +258,7 @@ def calculate_proportion_positive_incidence(
             + ["", "_sac"][sac]
             + ["", "_dedup"][dedup]
             + ["", "_cumulative"][cum_sum]
+            + ["", "_cvx"][improved_covid_exclusion]
             + ".csv",
             header=False,
             index=False,
@@ -219,6 +269,7 @@ def calculate_proportion_positive_incidence(
             + ["", "_sac"][sac]
             + ["", "_dedup"][dedup]
             + ["", "_cumulative"][cum_sum]
+            + ["", "_cvx"][improved_covid_exclusion]
             + ".csv",
             header=False,
             index=False,

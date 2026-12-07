@@ -20,6 +20,7 @@ import jax.numpy as jnp
 import matplotlib.pyplot as plt
 import numpy as np
 from fit_opt import get_likelihood
+from control_parameters import ControlParameters, add_control_arguments, controls_from_args
 from tqdm import tqdm
 from utils import load_optimization_results, parameters_names_bounds
 
@@ -34,7 +35,9 @@ def _fade_in_option(option1, source_option1):
     def features(options):
         interactions = re.findall(r"ximm.{3}", options)
         if options.count("ximm") != len(interactions) or len(interactions) > 1:
-            raise ValueError("Expected at most one ximm option followed by a virus code.")
+            raise ValueError(
+                "Expected at most one ximm option followed by a virus code."
+            )
         return {
             *interactions,
             *[marker for marker in ("bb", "mty") if marker in options],
@@ -111,6 +114,7 @@ def _first_param_transformed_log_jacobian(x_transformed):
     # beta = 1 / (1 - beta_t) so |dbeta/dbeta_t| = 1 / (1 - beta_t)^2.
     return -2.0 * jnp.log(jnp.abs(1.0 - x_transformed[..., 0]))
 
+
 def _init_worker(
     pathogen,
     lockdown,
@@ -150,15 +154,19 @@ def _worker_log_prob_wrapper(x):
 
 def get_emcee_model(
     pathogen,
-    lockdown,
-    option1,
-    option2,
+    lockdown=None,
+    option1=None,
+    option2=None,
     NAG=7,
     transform_first_param=False,
     coupling_scale=1.0,
     rho_scale=1.0,
     mty_scale=1.0,
 ):
+    if isinstance(pathogen, ControlParameters):
+        if any(value is not None for value in (lockdown, option1, option2)):
+            raise ValueError("Do not combine ControlParameters with legacy option strings")
+        pathogen, lockdown, option1, option2 = pathogen.legacy_options()
     _, bounds = parameters_names_bounds(pathogen, lockdown, option1, option2, NAG=NAG)
     population, contact_matrix = _mcmc_demographics(
         option1, option2, NAG, CENSUS_AGE_POP, mty_scale
@@ -495,7 +503,9 @@ def load_initial_positions(
         samples.shape[1] != len(source_param_names)
         or samples.shape[0] % source_n_walkers
     ):
-        raise ValueError(f"Source chain has incompatible dimensions: {sample_path}")
+        raise ValueError(
+            f"Source chain has incompatible dimensions: {sample_path} (expected {source_n_walkers} walkers and {len(source_param_names)} parameters)"
+        )
     if samples.shape[0] == 0:
         raise ValueError("The source must contain a complete ensemble.")
     source_positions = samples[-source_n_walkers:]
@@ -761,14 +771,10 @@ def load_refined_chain_or_burnin(
 
 
 if __name__ == "__main__":
-    option1 = "dedupsac"
-    # For no interactions, use option1 = "dedupsac" and burn_in_schedule = [(1.0, 1000)].
-    source_option1 = "dedupsac"
     source_n_walkers = 32
     source_transform_first_param = True
     NAG = 7
     prefix = ""
-    from Parameters.census_population import CENSUS_AGE_POP_sac as CENSUS_AGE_POP
 
     burn_in_schedule = [
         (0.10, 500),
@@ -785,26 +791,19 @@ if __name__ == "__main__":
     TRANSFORM_FIRST_PARAM = True
     run_label = "_betat" if TRANSFORM_FIRST_PARAM else ""
 
-    lockdown = "ExponentialODipp25"
-    pathogens = ["Adenovirus"]
-    option2s = ["maxagep003"]
-    seeds = [
-        260612,
-    ]
-
     import argparse
+    from dataclasses import replace
 
     parser = argparse.ArgumentParser(
         description="Continue calibration with staged cross-immunity, beta-binomial, or Mistry demographic burn-in, then refine at full strength."
     )
-    parser.add_argument("pathogen", nargs="?")
-    parser.add_argument("option1", nargs="?")
-    parser.add_argument("option2", nargs="?")
-    parser.add_argument("seed", nargs="?", type=int)
+    add_control_arguments(parser)
+    parser.add_argument("--seed", type=int, required=True)
     parser.add_argument(
-        "--source-option1",
-        default=source_option1,
-        help="Option string for the source calibration (default: dedupsac).",
+        "--fade_in",
+        choices=("none", "mistry_population", "beta_binomial_overdispersion", "cross_immunity_pathogen"),
+        default="mistry_population",
+        help="Feature absent from the source calibration (default: mistry_population).",
     )
     parser.add_argument(
         "--source-sample-path",
@@ -826,8 +825,44 @@ if __name__ == "__main__":
         action="store_true",
         help="Initialize walkers from a Latin hypercube sample over all parameter bounds and skip the burn-in stage.",
     )
+    parser.add_argument(
+        "--main-seed",
+        type=int,
+        default=261206,
+        help="Main seed for random number generation (default: 261206).",
+    )
     args = parser.parse_args()
-    source_option1 = args.source_option1
+    try:
+        controls = controls_from_args(args)
+        if args.lhs_init or args.fade_in == "none":
+            source_controls = controls
+        elif not getattr(controls, args.fade_in):
+            parser.error(f"--fade_in {args.fade_in} requires that feature to be enabled")
+        else:
+            source_controls = replace(
+                controls, **{args.fade_in: None if args.fade_in == "cross_immunity_pathogen" else False}
+            )
+    except ValueError as exc:
+        parser.error(str(exc))
+    pathogen, lockdown, option1, option2 = controls.legacy_options()
+    if controls.fixed_age_index is not None and controls.fixed_age_index >= NAG:
+        parser.error("--fixed_age_index must be less than the number of age groups")
+    if controls.improved_covid_exclusion:
+        from data_processing import validate_covid_exclusion_data
+
+        try:
+            validate_covid_exclusion_data(
+                dedup=controls.deduplicate, sac=controls.school_age_children,
+                hosp=True, NAG=NAG,
+            )
+        except ValueError as exc:
+            parser.error(str(exc))
+    pathogens, option2s, seeds = [pathogen], [option2], [args.seed]
+    source_option1 = source_controls.option1
+    if controls.school_age_children:
+        from Parameters.census_population import CENSUS_AGE_POP_sac as CENSUS_AGE_POP
+    else:
+        from Parameters.census_population import CENSUS_AGE_POP
     source_n_walkers = args.source_n_walkers
     if args.source_untransformed:
         source_transform_first_param = False
@@ -835,23 +870,8 @@ if __name__ == "__main__":
         parser.error("--source-n-walkers must be positive")
     lhs_init = args.lhs_init
     lhs_label = "_lhs" if lhs_init else ""
-    progress_interval = 1
-    if any(
-        value is not None
-        for value in (args.pathogen, args.option1, args.option2, args.seed)
-    ):
-        if not all(
-            value is not None
-            for value in (args.pathogen, args.option1, args.option2, args.seed)
-        ):
-            parser.error(
-                "provide all positional arguments: pathogen option1 option2 seed"
-            )
-        pathogens = [args.pathogen]
-        option1 = args.option1
-        option2s = [args.option2]
-        seeds = [args.seed]
-        progress_interval = 100
+    main_seed = args.main_seed
+    progress_interval = 100
     if "bb" in option1 and "ximm" in option1:
         parser.error("beta-binomial and cross-immunity targets must be fit separately")
     fade_option = None
@@ -884,7 +904,7 @@ if __name__ == "__main__":
     for pathogen, option2, seed in zip(pathogens, option2s, seeds):
         if lhs_init:
             break
-        key = jax.random.PRNGKey(260605)
+        key = jax.random.PRNGKey(main_seed)
         burnin_sample_path = (
             f"Outputs/mcmc_samples_DESnooker_{prefix}{pathogen}_{lockdown}_"
             f"{option1}_{option2}_{seed}{run_label}{ramp_label}_burnin.csv"
@@ -972,7 +992,7 @@ if __name__ == "__main__":
     pools = {}
 
     for pathogen, option2, seed in zip(pathogens, option2s, seeds):
-        key = jax.random.PRNGKey(260605)
+        key = jax.random.PRNGKey(main_seed)
         burnin_sample_path = (
             f"Outputs/mcmc_samples_DESnooker_{prefix}{pathogen}_{lockdown}_"
             f"{option1}_{option2}_{seed}{run_label}{ramp_label}_burnin.csv"

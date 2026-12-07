@@ -29,8 +29,8 @@ from utils import calculate_population_size, sum_age_to
 def run_simulation(
     params, y0, t1, saveat_ts, constant_step=False, hessian=False, NAG=7
 ):
-    # add NAG to end of params to pass to ODE solver
-    sim_params = params + (NAG,)
+    if params.aging_rate.shape[0] != NAG:
+        raise ValueError("NAG must match the number of model age groups")
     term = ODETerm(deltas)
     solver = Dopri5()
     saveat = SaveAt(ts=saveat_ts)
@@ -59,7 +59,7 @@ def run_simulation(
         stepsize_controller=step_controller,
         saveat=saveat,
         y0=y0.flatten(),
-        args=sim_params,
+        args=params,
         max_steps=max_steps,
         throw=False,
         adjoint=adjoint,
