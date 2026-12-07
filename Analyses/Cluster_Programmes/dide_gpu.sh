@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=mtycvx
-#SBATCH --gres=gpu:nvidia_l40s:2
+#SBATCH --gres=gpu:nvidia_l40s:1
 #SBATCH --time=48:00:00
 
 # Array job specifications:
