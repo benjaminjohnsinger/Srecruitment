@@ -1,5 +1,5 @@
 #!/bin/bash
-#SBATCH --job-name=mtycvx
+#SBATCH --job-name=dpxclu
 #SBATCH --gres=gpu:nvidia_l40s:1
 #SBATCH --time=24:00:00
 
