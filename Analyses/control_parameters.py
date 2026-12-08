@@ -24,7 +24,8 @@ class ControlParameters:
     omicron_dip: bool = True
     omicron_dip_floor: float | None = 0.25
 
-    deduplicate: bool = True
+    deduplicate: bool = False
+    exclude_duplicates: bool = True
     improved_covid_exclusion: bool = True
     school_age_children: bool = True
     mistry_population: bool = True
@@ -105,6 +106,7 @@ class ControlParameters:
     def option1(self):
         return (
             ("dedup" if self.deduplicate else "")
+            + ("dpx" if self.exclude_duplicates else "")
             + ("cvx" if self.improved_covid_exclusion else "")
             + ("sac" if self.school_age_children else "")
             + ("bb" if self.beta_binomial_overdispersion else "")
@@ -251,6 +253,7 @@ def add_control_arguments(parser, *, suppress_defaults=False):
         "omicron_dip": _boolean,
         "omicron_dip_floor": _optional(float),
         "deduplicate": _boolean,
+        "exclude_duplicates": _boolean,
         "improved_covid_exclusion": _boolean,
         "school_age_children": _boolean,
         "mistry_population": _boolean,
@@ -316,6 +319,7 @@ def load_analysis_sources(path, section, fit_set=None):
     bool_fields = {
         "omicron_dip",
         "deduplicate",
+        "exclude_duplicates",
         "improved_covid_exclusion",
         "school_age_children",
         "mistry_population",

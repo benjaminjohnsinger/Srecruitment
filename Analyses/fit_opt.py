@@ -61,7 +61,7 @@ def get_likelihood(
         from data_processing import validate_covid_exclusion_data
 
         validate_covid_exclusion_data(
-            dedup="dedup" in option1, sac="sac" in option1,
+            dedup="dedup" in option1, dpx="dpx" in option1, sac="sac" in option1,
             hosp=hosp, NAG=NAG, detrend="detrend" in option1,
         )
     if "mty" in option1 and ("sac" not in option1 or NAG != 7):
@@ -157,6 +157,7 @@ def get_likelihood(
                     hosp=hosp,
                     NAG=NAG,
                     dedup=("dedup" in option1),
+                    dpx=("dpx" in option1),
                     sac=("sac" in option1),
                     improved_covid_exclusion=("cvx" in option1),
                 )
@@ -171,6 +172,7 @@ def get_likelihood(
                     hosp=hosp,
                     NAG=NAG,
                     dedup=("dedup" in option1),
+                    dpx=("dpx" in option1),
                     sac=("sac" in option1),
                     improved_covid_exclusion=("cvx" in option1),
                 )
@@ -185,6 +187,7 @@ def get_likelihood(
                     hosp=hosp,
                     NAG=NAG,
                     dedup=("dedup" in option1),
+                    dpx=("dpx" in option1),
                     sac=("sac" in option1),
                     improved_covid_exclusion=("cvx" in option1),
                 )
@@ -199,6 +202,7 @@ def get_likelihood(
                     hosp=hosp,
                     NAG=NAG,
                     dedup=("dedup" in option1),
+                    dpx=("dpx" in option1),
                     sac=("sac" in option1),
                     improved_covid_exclusion=("cvx" in option1),
                 )
@@ -212,6 +216,7 @@ def get_likelihood(
                 hosp=hosp,
                 NAG=NAG,
                 dedup=("dedup" in option1),
+                dpx=("dpx" in option1),
                 sac=("sac" in option1),
                 improved_covid_exclusion=("cvx" in option1),
             )
@@ -238,6 +243,7 @@ def get_likelihood(
             + ["", "_sac"]["sac" in option1]
             + ["", "_detrended"]["detrend" in option1]
             + ["", "_dedup"]["dedup" in option1]
+            + ["", "_dpx"]["dpx" in option1]
             + ["", "_cvx"]["cvx" in option1]
             + ".csv",
             index_col=0,
@@ -263,6 +269,7 @@ def get_likelihood(
             NAG=NAG,
             sac=("sac" in option1),
             dedup=("dedup" in option1),
+            dpx=("dpx" in option1),
             improved_covid_exclusion=("cvx" in option1),
         )
         incidence = incidence.fillna(0)

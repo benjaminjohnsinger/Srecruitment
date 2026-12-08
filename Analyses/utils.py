@@ -226,13 +226,14 @@ def pathogen_parameters(
     hosp=True,
     NAG=7,
     dedup=False,
+    dpx=False,
     sac=True,
     improved_covid_exclusion=False,
 ):
     if improved_covid_exclusion and not skip_incidence:
         from data_processing import validate_covid_exclusion_data
 
-        validate_covid_exclusion_data(dedup=dedup, sac=sac, hosp=hosp, NAG=NAG)
+        validate_covid_exclusion_data(dedup=dedup, dpx=dpx, sac=sac, hosp=hosp, NAG=NAG)
         if incidence_data:
             raise ValueError(
                 "Improved COVID exclusion is not available for legacy incidence files"
@@ -298,6 +299,7 @@ def pathogen_parameters(
                     + ["", "_split"][NAG > 7]
                     + ["", "_sac"][sac]
                     + ["", "_dedup"][dedup]
+                    + ["", "_dpx"][dpx]
                     + ".csv",
                     header=None,
                 ).values
@@ -309,6 +311,7 @@ def pathogen_parameters(
                     + ["", "_split"][NAG > 7]
                     + ["", "_sac"][sac]
                     + ["", "_dedup"][dedup]
+                    + ["", "_dpx"][dpx]
                     + ".csv",
                     header=None,
                 ).values
@@ -373,6 +376,7 @@ def pathogen_parameters(
                     + ["", "_split"][NAG > 7]
                     + ["", "_sac"][sac]
                     + ["", "_dedup"][dedup]
+                    + ["", "_dpx"][dpx]
                     + ".csv",
                     header=None,
                 ).values
@@ -384,6 +388,7 @@ def pathogen_parameters(
                     + ["", "_split"][NAG > 7]
                     + ["", "_sac"][sac]
                     + ["", "_dedup"][dedup]
+                    + ["", "_dpx"][dpx]
                     + ".csv",
                     header=None,
                 ).values
@@ -448,6 +453,7 @@ def pathogen_parameters(
                     + ["", "_split"][NAG > 7]
                     + ["", "_sac"][sac]
                     + ["", "_dedup"][dedup]
+                    + ["", "_dpx"][dpx]
                     + ".csv",
                     header=None,
                 ).values
@@ -459,6 +465,7 @@ def pathogen_parameters(
                     + ["", "_split"][NAG > 7]
                     + ["", "_sac"][sac]
                     + ["", "_dedup"][dedup]
+                    + ["", "_dpx"][dpx]
                     + ".csv",
                     header=None,
                 ).values
@@ -523,6 +530,7 @@ def pathogen_parameters(
                     + ["", "_split"][NAG > 7]
                     + ["", "_sac"][sac]
                     + ["", "_dedup"][dedup]
+                    + ["", "_dpx"][dpx]
                     + ".csv",
                     header=None,
                 ).values
@@ -534,6 +542,7 @@ def pathogen_parameters(
                     + ["", "_split"][NAG > 7]
                     + ["", "_sac"][sac]
                     + ["", "_dedup"][dedup]
+                    + ["", "_dpx"][dpx]
                     + ".csv",
                     header=None,
                 ).values
@@ -598,6 +607,7 @@ def pathogen_parameters(
                     + ["", "_split"][NAG > 7]
                     + ["", "_sac"][sac]
                     + ["", "_dedup"][dedup]
+                    + ["", "_dpx"][dpx]
                     + ".csv",
                     header=None,
                 ).values
@@ -609,6 +619,7 @@ def pathogen_parameters(
                     + ["", "_split"][NAG > 7]
                     + ["", "_sac"][sac]
                     + ["", "_dedup"][dedup]
+                    + ["", "_dpx"][dpx]
                     + ".csv",
                     header=None,
                 ).values
@@ -673,6 +684,7 @@ def pathogen_parameters(
                     + ["", "_split"][NAG > 7]
                     + ["", "_sac"][sac]
                     + ["", "_dedup"][dedup]
+                    + ["", "_dpx"][dpx]
                     + ".csv",
                     header=None,
                 ).values
@@ -684,6 +696,7 @@ def pathogen_parameters(
                     + ["", "_split"][NAG > 7]
                     + ["", "_sac"][sac]
                     + ["", "_dedup"][dedup]
+                    + ["", "_dpx"][dpx]
                     + ".csv",
                     header=None,
                 ).values
@@ -808,6 +821,7 @@ def x_to_params(
                 skip_incidence=True,
                 sac="sac" in option1,
                 dedup="dedup" in option1,
+                dpx="dpx" in option1,
             )
         else:
             REC_UP, REC_SAME, IMPORT_STRENGTH, _ = pathogen_parameters(
@@ -816,6 +830,7 @@ def x_to_params(
                 skip_incidence=True,
                 sac="sac" in option1,
                 dedup="dedup" in option1,
+                dpx="dpx" in option1,
             )
     else:
         FULL_POINTS, AGING_RATE, BIRTH_RATE, CONTACT_MATRIX = fixed_params[:4]
@@ -1799,6 +1814,7 @@ def parameters_from_DE(
     import_multiplier=1e-9,
     NAG=7,
     dedup=True,
+    dpx=False,
 ):
     if isinstance(pathogen, ControlParameters):
         if any(value is not None for value in (lockdown, option1, option2)):
@@ -1806,6 +1822,7 @@ def parameters_from_DE(
                 "Do not combine ControlParameters with legacy option strings"
             )
         dedup = pathogen.deduplicate
+        dpx = pathogen.exclude_duplicates
         pathogen, lockdown, option1, option2 = pathogen.legacy_options()
     if seed is None:
         raise ValueError("seed is required")
@@ -1864,6 +1881,7 @@ def parameters_from_DE(
         import_multiplier=import_multiplier,
         NAG=NAG,
         dedup=dedup,
+        dpx=dpx,
         sac=("sac" in option1),
         improved_covid_exclusion=("cvx" in option1),
     )
@@ -2151,6 +2169,7 @@ def consistent_x_from_DE(
         import_multiplier=1e-9,
         skip_incidence=True,
         dedup=("dedup" in option1),
+        dpx=("dpx" in option1),
         NAG=NAG,
     )
     x_consistent = jnp.zeros(

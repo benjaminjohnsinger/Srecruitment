@@ -49,9 +49,9 @@ def load_focal_pathogens(
 
 
 def validate_covid_exclusion_data(
-    *, dedup, sac, hosp, NAG, detrend=False, salvage=True
+    *, dedup, dpx, sac, hosp, NAG, detrend=False, salvage=True
 ):
-    if not (dedup and sac and hosp and NAG == 7 and not detrend and salvage):
+    if not ((dedup or dpx) and sac and hosp and NAG == 7 and not detrend and salvage):
         raise ValueError(
             "Improved COVID exclusion requires deduplicated, seven-group school-age, "
             "hospitalization-day panel data without detrending."
@@ -64,19 +64,17 @@ def covid_exclusion_panel_counts(pathogen):
 
     pathogen = pathogens.TAXONOMY.parse(str(pathogen))
     counts = pd.read_csv(
-        "Data/Processed/KPSC_ARI_hospitalized_pathogen_panel_test_counts_by_hosp_day_pathogen_age_group_sac_dedup_cvx.csv",
+        "Data/Processed/KPSC_ARI_hospitalized_pathogen_panel_test_counts_by_hosp_day_pathogen_age_group_sac_dpx_cvx.csv",
         parse_dates=["Hospitalization date"],
     )
     pathogen_nodes = counts["pathogen"].map(pathogens.TAXONOMY.get)
     counts = counts[
-        pathogen_nodes.map(
-            lambda node: node is not None and node.is_a(pathogen)
-        )
+        pathogen_nodes.map(lambda node: node is not None and node.is_a(pathogen))
     ]
     if counts.empty:
         raise ValueError(f"No improved COVID-exclusion panel data for {pathogen}")
     rates = pd.read_csv(
-        "Data/Processed/KPSC_ARI_nonCOVID_hospitalization_rates_by_day_age_group_sac_dedup_cvx.csv",
+        "Data/Processed/KPSC_ARI_nonCOVID_hospitalization_rates_by_day_age_group_sac_dpx_cvx.csv",
         index_col=0,
         parse_dates=True,
     )
@@ -121,25 +119,32 @@ def calculate_proportion_positive_incidence(
     cum_sum=False,
     save_counts=False,
     pp_only=False,
-    hosp=False,
+    hosp=True,
     salvage=True,
     pop_by_age_group_month=None,
     daily_hospitalization_counts=None,
     daily_test_counts_complete=None,
     return_counts=False,
     detrend=False,
-    dedup=True,
+    dedup=False,
+    dpx=True,
     sac=True,
     NAG=7,
     censor=False,
     return_ci=False,
-    improved_covid_exclusion=False,
+    improved_covid_exclusion=True,
 ):
     pathogen = pathogens.TAXONOMY.parse(str(pathogen))
     pathogen_name = pathogen.full_name
     if improved_covid_exclusion:
         validate_covid_exclusion_data(
-            dedup=dedup, sac=sac, hosp=hosp, NAG=NAG, detrend=detrend, salvage=salvage
+            dedup=dedup,
+            dpx=dpx,
+            sac=sac,
+            hosp=hosp,
+            NAG=NAG,
+            detrend=detrend,
+            salvage=salvage,
         )
     if cum_sum and sum_age_groups:
         print(
@@ -181,6 +186,7 @@ def calculate_proportion_positive_incidence(
                 "Data/Processed/KPSC_ARI_nonCOVID_hospitalizations_by_day_age_group"
                 + ["", "_sac"][sac]
                 + ["", "_dedup"][dedup]
+                + ["", "_dpx"][dpx]
                 + ["", "_cvx"][improved_covid_exclusion]
                 + ".csv",
                 index_col=0,
@@ -190,6 +196,7 @@ def calculate_proportion_positive_incidence(
             daily_hospitalization_counts = pd.read_csv(
                 "Data/Processed/KPSC_ARI_nonCOVID_hospitalizations_by_day_age_group_split"
                 + ["", "_dedup"][dedup]
+                + ["", "_dpx"][dpx]
                 + ["", "_detrended"][detrend]
                 + ["", "_cvx"][improved_covid_exclusion]
                 + ".csv",
@@ -206,6 +213,7 @@ def calculate_proportion_positive_incidence(
                 + "_day_pathogen_age_group"
                 + ["", "_sac"][sac]
                 + ["", "_dedup"][dedup]
+                + ["", "_dpx"][dpx]
                 + ["", "_EV"][pathogen.is_a(pathogens.EV)]
                 + ["", "_cvx"][improved_covid_exclusion]
                 + ".csv",
@@ -220,6 +228,7 @@ def calculate_proportion_positive_incidence(
                 + ["", "_hosp"][hosp]
                 + "_day_pathogen_age_group_split"
                 + ["", "_dedup"][dedup]
+                + ["", "_dpx"][dpx]
                 + ["", "_EV"][pathogen.is_a(pathogens.EV)]
                 + ["", "_cvx"][improved_covid_exclusion]
                 + ".csv",
@@ -228,13 +237,9 @@ def calculate_proportion_positive_incidence(
             )
 
     # Filter for specified pathogens
-    pathogen_nodes = daily_test_counts_complete["pathogen"].map(
-        pathogens.TAXONOMY.get
-    )
+    pathogen_nodes = daily_test_counts_complete["pathogen"].map(pathogens.TAXONOMY.get)
     pathogen_data = daily_test_counts_complete[
-        pathogen_nodes.map(
-            lambda node: node is not None and node.is_a(pathogen)
-        )
+        pathogen_nodes.map(lambda node: node is not None and node.is_a(pathogen))
     ]
 
     # Pivot to get positive and total counts by date and age group
@@ -313,6 +318,7 @@ def calculate_proportion_positive_incidence(
             + ["", "_split"][NAG > 7]
             + ["", "_sac"][sac]
             + ["", "_dedup"][dedup]
+            + ["", "_dpx"][dpx]
             + ["", "_cumulative"][cum_sum]
             + ["", "_cvx"][improved_covid_exclusion]
             + ".csv",
@@ -325,6 +331,7 @@ def calculate_proportion_positive_incidence(
             + ["", "_split"][NAG > 7]
             + ["", "_sac"][sac]
             + ["", "_dedup"][dedup]
+            + ["", "_dpx"][dpx]
             + ["", "_cumulative"][cum_sum]
             + ["", "_cvx"][improved_covid_exclusion]
             + ".csv",
@@ -336,6 +343,7 @@ def calculate_proportion_positive_incidence(
             + ["", "_split"][NAG > 7]
             + ["", "_sac"][sac]
             + ["", "_dedup"][dedup]
+            + ["", "_dpx"][dpx]
             + ["", "_cumulative"][cum_sum]
             + ["", "_cvx"][improved_covid_exclusion]
             + ".csv",
@@ -809,9 +817,7 @@ def load_and_filter_test_data(remove_salvage=True, salvage_only=False):
             rsv_salvage_data["collect_date"]
         ).dt.normalize()
 
-        test_data["_pathogen_node"] = test_data["pathogen"].map(
-            pathogens.TAXONOMY.get
-        )
+        test_data["_pathogen_node"] = test_data["pathogen"].map(pathogens.TAXONOMY.get)
         rsv_salvage_data["_pathogen_node"] = rsv_salvage_data["pathogen"].map(
             pathogens.TAXONOMY.parse
         )
@@ -853,20 +859,47 @@ def load_and_filter_test_data(remove_salvage=True, salvage_only=False):
     return test_data
 
 
+def normalize_pathogens(test_data, levels):
+    """Map pathogen labels to their nearest requested ancestor, dropping nonmatches.
+
+    Levels may be taxonomy nodes or their aliases. A requested descendant takes
+    precedence over an ancestor, regardless of the order of levels.
+    """
+    if isinstance(levels, str):
+        raise ValueError("Pathogen levels must be a collection, not a string")
+    targets = {pathogens.TAXONOMY.parse(level) for level in levels}
+    if not targets:
+        raise ValueError("At least one pathogen level is required")
+
+    nodes = test_data["pathogen"].map(pathogens.TAXONOMY.get)
+    if nodes.isna().any():
+        unknown = test_data.loc[nodes.isna(), "pathogen"].unique().tolist()
+        raise ValueError(f"Unrecognized pathogens: {unknown}")
+
+    mapping = {
+        node: next((ancestor for ancestor in node.lineage if ancestor in targets), None)
+        for node in nodes.unique()
+    }
+    normalized = nodes.map(mapping)
+    result = test_data.loc[normalized.notna()].copy()
+    result.loc[:, "pathogen"] = normalized.loc[normalized.notna()]
+    return result
+
+
 def filter_to_panel_tests(test_data, date_name="Test date"):
+    """Keep patient-date groups containing all configured focal pathogens.
+
+    Panel membership is inferred from results on the same patient and date,
+    rather than a laboratory panel identifier.
+    """
     test_data = test_data.copy()
-    test_data.loc[:, "pathogen"] = test_data["pathogen"].map(
-        pathogens.TAXONOMY.get
-    )
+    test_data.loc[:, "pathogen"] = test_data["pathogen"].map(pathogens.TAXONOMY.get)
     test_data = test_data[test_data["pathogen"].notna()]
     focal_pathogens = load_focal_pathogens()
 
     panel_test_groups = test_data.groupby(["StudyID", date_name])["pathogen"].apply(
         lambda values: all(
-            any(
-                node is not None and node.is_a(required)
-                for node in values
-            )
+            any(node is not None and node.is_a(required) for node in values)
             for required in focal_pathogens
         )
     )
@@ -955,8 +988,16 @@ def filter_multiple_hospitalizations(clinical_data):
     return clinical_data
 
 
-def bin_age_groups(data, AGE_GROUPS, AGE_GROUP_NAMES):
-    bins = [group[0] for group in AGE_GROUPS] + [AGE_GROUPS[-1][-1] + 1]
+def unique_daily_hospitalizations(clinical_data):
+    """Count a patient once per admission date, regardless of diagnosis rows."""
+    return clinical_data.drop_duplicates(
+        subset=["StudyID", "Hospitalization date"]
+    ).copy()
+
+
+def bin_age_groups(data, AGE_GROUPS, AGE_GROUP_NAMES, open_ended=False):
+    upper_bound = np.inf if open_ended else AGE_GROUPS[-1][-1] + 1
+    bins = [group[0] for group in AGE_GROUPS] + [upper_bound]
     data.loc[:, "age_group"] = pd.cut(
         data["age_in_mo"], bins=bins, labels=AGE_GROUP_NAMES, right=False
     )
@@ -969,6 +1010,7 @@ def merge_tests(
     clinical_date_name="Hospitalization date",
     test_date_name="Test date",
 ):
+    """Match tests to every admission within an inclusive 14-day window."""
     test_data = test_data[test_data["StudyID"].isin(clinical_data["StudyID"])].copy()
     # # find date of from clinical_data for each study ID and match to tests
     test_data = clinical_data.merge(
@@ -1001,14 +1043,50 @@ def merge_tests(
 def filter_multiple_testing(test_data):
     # Keep only one test per pathogen and hospitalization - prioritize positive tests
     test_data = test_data.sort_values(
-        by=["StudyID", "pathogen", "result_val", "Test date"],
+        by=["StudyID", "pathogen", "result_val", "Hospitalization date"],
         ascending=[True, True, False, True],
     )
-    test_data.loc[:, "diff"] = (
-        test_data.groupby(["StudyID", "pathogen"])["Test date"].diff().dt.days
+    test_data.loc[:, "_diff"] = (
+        test_data.groupby(["StudyID", "pathogen"])["Hospitalization date"]
+        .diff()
+        .dt.days
     )
-    test_data = test_data[(test_data["diff"].isna()) | (test_data["diff"] > 14)]
-    return test_data.drop(columns=["diff"])
+    test_data = test_data[
+        (test_data["_diff"].isna())
+        | (test_data["_diff"] > 14)
+        | (test_data["_diff"] < -14)
+    ]
+    return test_data.drop(columns=["_diff"])
+
+
+def summarize_panel_tests_by_hospitalization(test_data, focal_pathogens):
+    """Keep one result per admission and pathogen, prioritizing positive results.
+
+    The input must contain only panel results matched to admissions within the
+    desired time window. Subtypes of focal pathogens count towards their parent.
+    Invalid results are treated as negative unless another result is positive.
+    """
+    valid_results = test_data["result_val"].isin(["Positive", "Negative", "Invalid"])
+    if not valid_results.all():
+        invalid_values = test_data.loc[~valid_results, "result_val"].unique()
+        raise ValueError(f"Unexpected test result values: {invalid_values.tolist()}")
+
+    pathogen_nodes = test_data["pathogen"].map(pathogens.TAXONOMY.get)
+    if pathogen_nodes.isna().any():
+        raise ValueError("Panel test data contains unrecognized pathogens")
+
+    focal_rows = normalize_pathogens(test_data, focal_pathogens)
+    is_focal = pathogen_nodes.map(
+        lambda node: any(node.is_a(pathogen) for pathogen in focal_pathogens)
+    )
+    other_rows = test_data.loc[~is_focal].copy()
+    other_rows.loc[:, "pathogen"] = pathogen_nodes.loc[~is_focal]
+    rows = pd.concat([other_rows, focal_rows], ignore_index=True)
+    rows.loc[:, "result_val"] = np.where(
+        rows["result_val"].eq("Positive"), "Positive", "Negative"
+    )
+    rows = rows.sort_values("result_val", ascending=False, kind="stable")
+    return rows.drop_duplicates(subset=["StudyID", "Hospitalization date", "pathogen"])
 
 
 def get_daily_test_counts(test_data, assigned_date="Hospitalization date"):
@@ -1152,10 +1230,7 @@ if __name__ == "__main__":
     )
     time_hosp = time.time()
     # # print(f"Time to load and filter all_clinical data: {time_hosp - time_test:.2f}s")
-    # # remove multiple hospitalizations within 14 days
-    hospitalization_data_filtered = filter_multiple_hospitalizations(
-        hospitalization_data
-    )
+    hospitalization_data_filtered = unique_daily_hospitalizations(hospitalization_data)
     print(hospitalization_data_filtered["race_eth_c"].value_counts())
     # bin NDI into <-1, 1-0, 0-1, >1
     hospitalization_data_filtered.loc[:, "NDI_bin"] = pd.cut(
@@ -1165,8 +1240,10 @@ if __name__ == "__main__":
     )
     print(hospitalization_data_filtered["NDI_bin"].value_counts())
     hospitalization_data_filtered = bin_age_groups(
-        hospitalization_data_filtered, AGE_GROUPS, AGE_GROUP_NAMES
+        hospitalization_data_filtered, AGE_GROUPS, AGE_GROUP_NAMES, open_ended=True
     )
+    if hospitalization_data_filtered["age_group"].isna().any():
+        raise ValueError("Hospitalizations contain missing or out-of-range ages")
     print(hospitalization_data_filtered["age_group"].value_counts())
     print(hospitalization_data_filtered["YEAR"].value_counts())
     print(hospitalization_data_filtered["StudyID"].nunique())
@@ -1203,7 +1280,7 @@ if __name__ == "__main__":
     )
 
     test_data = merge_tests(test_data, hospitalization_data_filtered)
-    test_data = filter_multiple_testing(test_data)
+    test_data = summarize_panel_tests_by_hospitalization(test_data, focal_pathogens)
     print(test_data.columns)
     daily_test_counts = get_daily_test_counts(test_data)
     print(f"Time to process test data: {time.time() - time_panel:.2f}s")
@@ -1260,7 +1337,7 @@ if __name__ == "__main__":
 
     # # save daily hospitalization counts and pop by age group month for use in incidence calculation
     daily_hospitalization_counts.to_csv(
-        "Data/Processed/KPSC_ARI_nonCOVID_hospitalizations_by_day_age_group_sac_dedup_cvx_test.csv"
+        "Data/Processed/KPSC_ARI_nonCOVID_hospitalizations_by_day_age_group_sac_dpx_cvx.csv"
     )
     # pop_by_age_group_month.to_csv(
     #     "Data/Processed/KPSC_population_by_age_group_monthly_sac.csv"
@@ -1268,7 +1345,7 @@ if __name__ == "__main__":
 
     # load counts and pop by age group month from csv files
     daily_hospitalization_counts = pd.read_csv(
-        "Data/Processed/KPSC_ARI_nonCOVID_hospitalizations_by_day_age_group_sac_dedup_cvx_test.csv",
+        "Data/Processed/KPSC_ARI_nonCOVID_hospitalizations_by_day_age_group_sac_dpx_cvx.csv",
         index_col=0,
         parse_dates=True,
     )
@@ -1282,12 +1359,12 @@ if __name__ == "__main__":
         pop_by_age_group_month.resample("D").ffill(), axis=1
     )
     daily_hospitalization_rates.to_csv(
-        "Data/Processed/KPSC_ARI_nonCOVID_hospitalization_rates_by_day_age_group_sac_dedup_cvx_test.csv"
+        "Data/Processed/KPSC_ARI_nonCOVID_hospitalization_rates_by_day_age_group_sac_dpx_cvx.csv"
     )
     # # # save daily test counts for use in incidence calculation
     daily_test_counts = daily_test_counts.set_index("Hospitalization date")
     daily_test_counts.to_csv(
-        "Data/Processed/KPSC_ARI_hospitalized_pathogen_panel_test_counts_by_hosp_day_pathogen_age_group_sac_dedup_cvx_test.csv"
+        "Data/Processed/KPSC_ARI_hospitalized_pathogen_panel_test_counts_by_hosp_day_pathogen_age_group_sac_dpx_cvx.csv"
     )
 
     NAG = len(AGE_GROUP_NAMES)
@@ -1296,7 +1373,7 @@ if __name__ == "__main__":
 
     # load daily test counts
     daily_test_counts = pd.read_csv(
-        "Data/Processed/KPSC_ARI_hospitalized_pathogen_panel_test_counts_by_hosp_day_pathogen_age_group_sac_dedup_cvx_test.csv",
+        "Data/Processed/KPSC_ARI_hospitalized_pathogen_panel_test_counts_by_hosp_day_pathogen_age_group_sac_dpx_cvx.csv",
         index_col=0,
         parse_dates=True,
     )
@@ -1340,7 +1417,7 @@ if __name__ == "__main__":
         ax[1, 0].set_ylabel("Proportion Positive / Total Tests (scaled)")
         plt.tight_layout()
         plt.savefig(
-            f"Figures/KPSC_panel_{pathogen}_proportion_positive_and_total_tests_by_age_group_monthly_sac_dedup_cvx_test.png",
+            f"Figures/KPSC_panel_{pathogen}_proportion_positive_and_total_tests_by_age_group_monthly_sac_dpx_cvx.png",
             dpi=300,
         )
 

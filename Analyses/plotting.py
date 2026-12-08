@@ -913,6 +913,7 @@ def kpsc_proportion_positive_incidence_plot(
     hosp=False,
     detrend=False,
     dedup=False,
+    dpx=False,
     sac=True,
     mask=[3135, 3288],
     zorder=3,
@@ -925,6 +926,7 @@ def kpsc_proportion_positive_incidence_plot(
         pathogen = controls.pathogen.full_name
         dedup = controls.deduplicate
         sac = controls.school_age_children
+        dpx = controls.exclude_duplicates
         improved_covid_exclusion = controls.improved_covid_exclusion
         if improved_covid_exclusion:
             hosp = True
@@ -941,6 +943,7 @@ def kpsc_proportion_positive_incidence_plot(
         NAG=NAG,
         detrend=detrend,
         dedup=dedup,
+        dpx=dpx,
         sac=sac,
         improved_covid_exclusion=improved_covid_exclusion,
     )
@@ -1219,7 +1222,8 @@ def age_group_incidence_plot(
         sum_age_groups=False,
         save_counts=False,
         hosp=True,
-        dedup=True,
+        dedup=False,
+        dpx=True,
         sac=sac,
         NAG=NAG,
     )
@@ -1285,7 +1289,8 @@ def season_plot(ax, pathogen, incidence=True, relative=False, filter=True, NAG=7
         hosp=True,
         NAG=NAG,
         detrend=False,
-        dedup=True,
+        dedup=False,
+        dpx=True,
         sac=True,
     )
     pop_by_age_group_month = pd.read_csv(
@@ -1348,7 +1353,8 @@ def plot_relative_age_incidence(
             hosp=True,
             NAG=NAG,
             detrend=False,
-            dedup=True,
+            dedup=False,
+            dpx=True,
             sac=True,
             return_ci=True,
             cum_sum=False,
@@ -1379,7 +1385,8 @@ def plot_relative_age_incidence(
                 hosp=True,
                 NAG=NAG,
                 detrend=False,
-                dedup=True,
+                dedup=False,
+                dpx=True,
                 sac=True,
                 return_ci=True,
                 cum_sum=True,
@@ -2751,7 +2758,8 @@ def plot_suppression_durations(fig, pathogens, countries, colors, AGE_GROUP_NAME
             definition="",
             label="Data",
             hosp=True,
-            dedup=True,
+            dedup=False,
+            dpx=True,
         )
         # shade pink for period of suppression
         incax.axvspan(last_pre_time, rebound_time, color="red", alpha=0.1, linewidth=0)
@@ -3203,6 +3211,7 @@ def _fit_pathogen_data(controls, NAG):
         hosp=True,
         NAG=NAG,
         dedup=("dedup" in option1),
+        dpx=("dpx" in option1),
         sac=("sac" in option1),
         improved_covid_exclusion=("cvx" in option1),
     )
@@ -3249,6 +3258,7 @@ def _draw_age_fits(
             label="Data",
             hosp=True,
             dedup=("dedup" in option1),
+            dpx=("dpx" in option1),
             sac=("sac" in option1),
             improved_covid_exclusion=("cvx" in option1),
             title="",
@@ -3329,7 +3339,10 @@ def plot_fits(
     Cached ODE solutions are aggregated and redrawn through the same jitted vmap.
     """
     sources.validate_shared(
-        "deduplicate", "improved_covid_exclusion", "school_age_children"
+        "deduplicate",
+        "exclude_duplicates",
+        "improved_covid_exclusion",
+        "school_age_children",
     )
     for pathogen_idx, source in enumerate(sources):
         controls = source.controls
@@ -3382,6 +3395,7 @@ def _plot_total_fit_data(ax, controls):
         label="Data",
         hosp=True,
         dedup=("dedup" in option1),
+        dpx=("dpx" in option1),
         sac=("sac" in option1),
         improved_covid_exclusion=("cvx" in option1),
         title="",
@@ -3491,7 +3505,10 @@ def plot_fits_and_sus(
 ):
     """Plot jitted monthly predictive draws with population susceptibility."""
     sources.validate_shared(
-        "deduplicate", "improved_covid_exclusion", "school_age_children"
+        "deduplicate",
+        "exclude_duplicates",
+        "improved_covid_exclusion",
+        "school_age_children",
     )
     for pathogen_idx, source in enumerate(sources):
         ax = np.asarray(axes).flat[pathogen_idx]
@@ -3559,7 +3576,10 @@ def plot_figure2_panels(
     ``plot_susceptibility`` separately, but each pathogen's ODE is solved once.
     """
     sources.validate_shared(
-        "deduplicate", "improved_covid_exclusion", "school_age_children"
+        "deduplicate",
+        "exclude_duplicates",
+        "improved_covid_exclusion",
+        "school_age_children",
     )
     axes_A = np.asarray(axes_A)
     axes_C = np.asarray(axes_C)
@@ -4342,6 +4362,7 @@ def plot_immunity_cascade(
             hosp=True,
             NAG=NAG,
             dedup=("dedup" in option1),
+            dpx=("dpx" in option1),
             sac=("sac" in option1),
             improved_covid_exclusion=("cvx" in option1),
         )
@@ -4413,6 +4434,7 @@ def plot_immunity_cascade(
                 NAG=NAG,
                 detrend=False,
                 dedup=("dedup" in option1),
+                dpx=("dpx" in option1),
                 sac=("sac" in option1),
                 improved_covid_exclusion=("cvx" in option1),
             )
@@ -4488,13 +4510,13 @@ def plot_immunity_cascade(
 def plot_data_totals(axes, AGE_GROUP_NAMES, aggregation="MS"):
     # load hospitalization counts
     daily_hospitalization_counts = pd.read_csv(
-        "Data/Processed/KPSC_ARI_nonCOVID_hospitalizations_by_day_age_group_sac_dedup.csv",
+        "Data/Processed/KPSC_ARI_nonCOVID_hospitalizations_by_day_age_group_sac_dpx_cvx.csv",
         index_col=0,
         parse_dates=True,
     )
     # load test counts
     daily_test_counts = pd.read_csv(
-        "Data/Processed/KPSC_ARI_hospitalized_pathogen_panel_test_counts_by_hosp_day_pathogen_age_group_sac_dedup.csv",
+        "Data/Processed/KPSC_ARI_hospitalized_pathogen_panel_test_counts_by_hosp_day_pathogen_age_group_sac_dpx_cvx.csv",
         index_col=0,
         parse_dates=True,
     )
@@ -5372,6 +5394,7 @@ if __name__ == "__main__":
         try:
             validate_covid_exclusion_data(
                 dedup=control.deduplicate,
+                dpx=control.exclude_duplicates,
                 sac=control.school_age_children,
                 hosp=True,
                 NAG=NAG,
@@ -5433,6 +5456,7 @@ if __name__ == "__main__":
         + ["", "_sac"]["sac" in option1]
         + ["", "_detrended"]["detrend" in option1]
         + ["", "_dedup"]["dedup" in option1]
+        + ["", "_dpx"]["dpx" in option1]
         + ["", "_cvx"]["cvx" in option1]
         + ".csv",
         index_col=0,

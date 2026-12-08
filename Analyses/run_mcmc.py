@@ -21,7 +21,11 @@ import jax.numpy as jnp
 import matplotlib.pyplot as plt
 import numpy as np
 from fit_opt import get_likelihood
-from control_parameters import ControlParameters, add_control_arguments, controls_from_args
+from control_parameters import (
+    ControlParameters,
+    add_control_arguments,
+    controls_from_args,
+)
 from tqdm import tqdm
 from utils import load_optimization_results, parameters_names_bounds
 
@@ -230,7 +234,9 @@ def get_emcee_model(
 ):
     if isinstance(pathogen, ControlParameters):
         if any(value is not None for value in (lockdown, option1, option2)):
-            raise ValueError("Do not combine ControlParameters with legacy option strings")
+            raise ValueError(
+                "Do not combine ControlParameters with legacy option strings"
+            )
         pathogen, lockdown, option1, option2 = pathogen.legacy_options()
     _, bounds = parameters_names_bounds(pathogen, lockdown, option1, option2, NAG=NAG)
     population, contact_matrix = _mcmc_demographics(
@@ -881,7 +887,12 @@ if __name__ == "__main__":
         "--fade-in",
         "--fade_in",
         dest="fade_in",
-        choices=("none", "mistry_population", "beta_binomial_overdispersion", "cross_immunity_pathogen"),
+        choices=(
+            "none",
+            "mistry_population",
+            "beta_binomial_overdispersion",
+            "cross_immunity_pathogen",
+        ),
         default=None,
         help="Ramp in this enabled feature from an MCMC chain using the other specified controls.",
     )
@@ -936,8 +947,11 @@ if __name__ == "__main__":
 
         try:
             validate_covid_exclusion_data(
-                dedup=controls.deduplicate, sac=controls.school_age_children,
-                hosp=True, NAG=NAG,
+                dedup=controls.deduplicate,
+                dpx=controls.exclude_duplicates,
+                sac=controls.school_age_children,
+                hosp=True,
+                NAG=NAG,
             )
         except ValueError as exc:
             parser.error(str(exc))
