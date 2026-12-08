@@ -1,7 +1,34 @@
 . /Users/bjs17/Documents/Srecruitment/.venv/bin/activate
-# hipercow task create --cores 32 --exclusive -- hipercow/py/env/default/contents/venv-windows/Scripts/python.exe Analyses/run_mcmc.py RSV dedupsacbbmty maxagep028 260612 --source-option1 dedupsacbb --source-sample-path Outputs/mcmc_samples_DESnooker_RSV_ExponentialODipp25_dedupsacbb_maxagep028_260612_betat_rhoscale_refined.csv #b766e8a46468b14e603f4b530b3ea973
-hipercow task create --cores 32 --exclusive -- hipercow/py/env/default/contents/venv-windows/Scripts/python.exe Analyses/run_mcmc.py Metapneumovirus dedupsacbbmty fixage0maxagep006 260622 --source-option1 dedupsacbb --source-sample-path Outputs/mcmc_samples_DESnooker_Metapneumovirus_ExponentialODipp25_dedupsacbb_fixage0maxagep006_260622_betat_rhoscale_refined.csv --source-n-walkers 34 #9c969a33bfe893bf4c7fe0172a70a8b7
-hipercow task create --cores 32 --exclusive -- hipercow/py/env/default/contents/venv-windows/Scripts/python.exe Analyses/run_mcmc.py Parainfluenza3 dedupsacbbmty maxagep004 260612 --source-option1 dedupsacbb --source-sample-path Outputs/mcmc_samples_DESnooker_Parainfluenza3_ExponentialODipp25_dedupsacbb_maxagep004_260612_betat_rhoscale_refined.csv --source-n-walkers 34 #bbdfd8b8a403801e0441169301f25b3c
-hipercow task create --cores 32 --exclusive -- hipercow/py/env/default/contents/venv-windows/Scripts/python.exe Analyses/run_mcmc.py Adenovirus dedupsacbbmty maxagep003 260612 --source-option1 dedupsacbb --source-sample-path Outputs/mcmc_samples_DESnooker_Adenovirus_ExponentialODipp25_dedupsacbb_maxagep003_260612_betat_rhoscale_refined.csv --source-n-walkers 34 #9fde0fbdda98e0584947b7158e7d5265
-# hipercow task create --cores 32 --exclusive -- hipercow/py/env/default/contents/venv-windows/Scripts/python.exe Analyses/run_mcmc.py InfluenzaA dedupsacbbmty maxagep035 260612 --source-option1 dedupsacbb --source-sample-path Outputs/mcmc_samples_DESnooker_InfluenzaA_ExponentialODipp25_dedupsacbb_maxagep035_260612_betat_rhoscale_refined.csv #d115f6d4a1e3a4a379c60e37398657f1
-# hipercow task create --cores 32 --exclusive -- hipercow/py/env/default/contents/venv-windows/Scripts/python.exe Analyses/run_mcmc.py InfluenzaB dedupsacbbmty maxagep035 260612 --source-option1 dedupsacbb --source-sample-path Outputs/mcmc_samples_DESnooker_InfluenzaB_ExponentialODipp25_dedupsacbb_maxagep035_260612_betat_rhoscale_refined.csv #510bcdddf50a1be7b86fceef70ce384a
+
+pathogens=("RSV" "Metapneumovirus" "Parainfluenza3" "Adenovirus" "InfluenzaA" "InfluenzaB" \
+           "Metapneumovirus" "Metapneumovirus" "Metapneumovirus" "Metapneumovirus")
+seeds=(261207 261207 261207 261207 261207 261207 \
+       260622 260622 260622 260622)
+maxage=(0.028 0.006 0.004 0.003 0.035 0.035 \
+        0.007 0.005 0.008 0.004)
+fixage=("None" 0 "None" "None" "None" "None" \
+       0 0 0 0)
+
+control_args=(
+    --lockdown_type Exponential
+    --omicron_dip True
+    --omicron_dip_floor 0.25
+    --deduplicate True
+    --improved_covid_exclusion True
+    --school_age_children True
+    --mistry_population True
+    --beta_binomial_overdispersion True
+    --immunity_constraints True
+    --start-from-evosax
+)
+
+for TASK_N in $(seq 0 1 $((${#pathogens[@]} - 1)))
+do
+    hipercow task create --cores 32 --exclusive \
+     -- hipercow/py/env/default/contents/venv-windows/Scripts/python.exe \
+    Analyses/run_mcmc.py "${control_args[@]}" \
+    --pathogen "${pathogens[$TASK_N]}" \
+    --max_age_proportion "${maxage[$TASK_N]}" \
+    --fixed_age_index "${fixage[$TASK_N]}" \
+    --seed "${seeds[$TASK_N]}"
+done

@@ -1,4 +1,5 @@
 import os
+from dataclasses import replace
 
 os.environ["XLA_FLAGS"] = (
     "--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1"
@@ -66,6 +67,17 @@ def _fade_in_option(option1, source_option1):
     return "ximm" if option.startswith("ximm") else option
 
 
+def _source_controls_for_fade_in(controls, fade_in):
+    if fade_in in (None, "none"):
+        return controls
+    if not getattr(controls, fade_in):
+        raise ValueError(f"--fade-in {fade_in} requires that feature to be enabled")
+    return replace(
+        controls,
+        **{fade_in: None if fade_in == "cross_immunity_pathogen" else False},
+    )
+
+
 def _mcmc_demographics(option1, option2, NAG, census_age_pop, mty_scale):
     """Return the paired population and contact matrix at the Mistry scale."""
     if not np.isfinite(mty_scale) or not 0 <= mty_scale <= 1:
@@ -108,6 +120,59 @@ def _transform_first_param(x):
 def _inverse_transform_first_param(x):
     x = jnp.asarray(x)
     return x.at[..., 0].set(_beta_from_transformed(x[..., 0]))
+
+
+def _initial_positions_around_fit(
+    key, fit, n_walkers, bounds, transform_first_param=False, spread=0.03
+):
+    fit = jnp.asarray(fit)
+    bounds = jnp.asarray(bounds)
+    if fit.ndim != 1 or bounds.shape != (fit.shape[0], 2):
+        raise ValueError("The evosax fit must match the target parameter bounds.")
+    if not np.isfinite(fit).all() or not np.isfinite(bounds).all():
+        raise ValueError("The evosax fit and target bounds must be finite.")
+    if np.any(bounds[:, 0] >= bounds[:, 1]):
+        raise ValueError("Each target parameter must have increasing bounds.")
+
+    if transform_first_param:
+        fit = _transform_first_param(fit)
+        lower_bounds = bounds[:, 0].at[0].set(_beta_to_transformed(bounds[0, 0]))
+        upper_bounds = bounds[:, 1].at[0].set(_beta_to_transformed(bounds[0, 1]))
+    else:
+        lower_bounds, upper_bounds = bounds[:, 0], bounds[:, 1]
+
+    key, subkey = jax.random.split(key)
+    perturbations = (
+        jax.random.uniform(
+            subkey, shape=(n_walkers, len(fit)), minval=-spread, maxval=spread
+        )
+        * fit
+    )
+    positions = jnp.clip(
+        fit[jnp.newaxis, :] + perturbations,
+        lower_bounds + 1e-5,
+        upper_bounds - 1e-5,
+    )
+    return positions
+
+
+def _evosax_initial_positions(
+    key,
+    pathogen,
+    seed,
+    lockdown,
+    option1,
+    option2,
+    n_walkers,
+    bounds,
+    transform_first_param=False,
+):
+    _, fit, _ = load_optimization_results(
+        "evosax_DE", pathogen, seed, lockdown, option1, option2
+    )
+    return _initial_positions_around_fit(
+        key, fit, n_walkers, bounds, transform_first_param=transform_first_param
+    )
 
 
 def _first_param_transformed_log_jacobian(x_transformed):
@@ -792,18 +857,33 @@ if __name__ == "__main__":
     run_label = "_betat" if TRANSFORM_FIRST_PARAM else ""
 
     import argparse
-    from dataclasses import replace
 
     parser = argparse.ArgumentParser(
-        description="Continue calibration with staged cross-immunity, beta-binomial, or Mistry demographic burn-in, then refine at full strength."
+        description="Continue calibration from an evosax fit by default, or fade in one feature from an MCMC chain."
     )
     add_control_arguments(parser)
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument(
+        "--start-from-evosax",
+        dest="start_from_evosax",
+        action="store_true",
+        default=None,
+        help="Start walkers around the evosax fit (the default unless another initialization is selected).",
+    )
+    parser.add_argument(
+        "--no-start-from-evosax",
+        dest="start_from_evosax",
+        action="store_false",
+        default=None,
+        help="Start from an MCMC chain using the specified model controls.",
+    )
+    parser.add_argument(
+        "--fade-in",
         "--fade_in",
+        dest="fade_in",
         choices=("none", "mistry_population", "beta_binomial_overdispersion", "cross_immunity_pathogen"),
-        default="mistry_population",
-        help="Feature absent from the source calibration (default: mistry_population).",
+        default=None,
+        help="Ramp in this enabled feature from an MCMC chain using the other specified controls.",
     )
     parser.add_argument(
         "--source-sample-path",
@@ -834,14 +914,18 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         controls = controls_from_args(args)
-        if args.lhs_init or args.fade_in == "none":
-            source_controls = controls
-        elif not getattr(controls, args.fade_in):
-            parser.error(f"--fade_in {args.fade_in} requires that feature to be enabled")
-        else:
-            source_controls = replace(
-                controls, **{args.fade_in: None if args.fade_in == "cross_immunity_pathogen" else False}
-            )
+        if args.start_from_evosax and args.fade_in is not None:
+            parser.error("--start-from-evosax cannot be combined with --fade-in")
+        if args.start_from_evosax and args.lhs_init:
+            parser.error("--start-from-evosax cannot be combined with --lhs-init")
+        if args.fade_in is not None and args.lhs_init:
+            parser.error("--fade-in cannot be combined with --lhs-init")
+        start_from_evosax = (
+            args.start_from_evosax is not False
+            and args.fade_in is None
+            and not args.lhs_init
+        )
+        source_controls = _source_controls_for_fade_in(controls, args.fade_in)
     except ValueError as exc:
         parser.error(str(exc))
     pathogen, lockdown, option1, option2 = controls.legacy_options()
@@ -883,6 +967,9 @@ if __name__ == "__main__":
     ramp_label = ("_mtyscale" if "mty" in option1 else "") + (
         "_rhoscale" if "bb" in option1 else ""
     )
+    if start_from_evosax:
+        ramp_label += "_evosax"
+        burn_in_schedule = [(1.0, sum(steps for _, steps in burn_in_schedule))]
     if lhs_init:
         # No ramp is run, and outputs must not mix with burn-in-initialized chains.
         ramp_label = "_mtyscale" if "mty" in option1 else ""
@@ -924,25 +1011,39 @@ if __name__ == "__main__":
             f"{source_option1}_{option2}_{seed}"
             f"{'_betat' if source_transform_first_param else ''}_refined.csv"
         )
-        source_param_names, _ = parameters_names_bounds(
-            pathogen, lockdown, source_option1, option2, NAG=NAG
-        )
         param_names, bounds = parameters_names_bounds(
             pathogen, lockdown, option1, option2, NAG=NAG
         )
         key, initial_key = jax.random.split(key)
-        initial_pos = load_initial_positions(
-            initial_key,
-            source_sample_path,
-            source_n_walkers,
-            n_walkers,
-            source_param_names,
-            param_names,
-            bounds,
-            source_transform_first_param=source_transform_first_param,
-            transform_first_param=TRANSFORM_FIRST_PARAM,
-        )
-        print(f"Starting {pathogen} from {source_sample_path}", flush=True)
+        if start_from_evosax:
+            initial_pos = _evosax_initial_positions(
+                initial_key,
+                pathogen,
+                seed,
+                lockdown,
+                option1,
+                option2,
+                n_walkers,
+                bounds,
+                transform_first_param=TRANSFORM_FIRST_PARAM,
+            )
+            print(f"Starting {pathogen} from the evosax fit.", flush=True)
+        else:
+            source_param_names, _ = parameters_names_bounds(
+                pathogen, lockdown, source_option1, option2, NAG=NAG
+            )
+            initial_pos = load_initial_positions(
+                initial_key,
+                source_sample_path,
+                source_n_walkers,
+                n_walkers,
+                source_param_names,
+                param_names,
+                bounds,
+                source_transform_first_param=source_transform_first_param,
+                transform_first_param=TRANSFORM_FIRST_PARAM,
+            )
+            print(f"Starting {pathogen} from {source_sample_path}", flush=True)
         trace_param_names = (
             ["BETA_TRANSFORMED"] + param_names[1:]
             if TRANSFORM_FIRST_PARAM

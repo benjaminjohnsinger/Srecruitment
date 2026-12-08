@@ -2055,6 +2055,7 @@ def load_mcmc_chain(
         ]
     else:
         suffixes = [legacy_suffix]
+    suffixes = [suffix + "_evosax" for suffix in suffixes] + suffixes
     patterns = [
         pattern
         for suffix in suffixes
