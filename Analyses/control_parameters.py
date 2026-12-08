@@ -33,6 +33,7 @@ class ControlParameters:
     maternal_immunity: bool = False
     twopart_waning_immunity: bool = False
     cross_immunity_pathogen: pathogens.Pathogen | None = None
+    vaccine_lookup_correction: bool = True
 
     max_age_proportion: float = 0.028
     fixed_age_index: int | None = None
@@ -110,6 +111,7 @@ class ControlParameters:
             + ("cvx" if self.improved_covid_exclusion else "")
             + ("sac" if self.school_age_children else "")
             + ("bb" if self.beta_binomial_overdispersion else "")
+            + ("clu" if self.vaccine_lookup_correction else "")
             + ("mty" if self.mistry_population else "")
             + ("mimm" if self.maternal_immunity else "")
             + ("wane" if self.twopart_waning_immunity else "")
@@ -261,6 +263,7 @@ def add_control_arguments(parser, *, suppress_defaults=False):
         "maternal_immunity": _boolean,
         "twopart_waning_immunity": _boolean,
         "cross_immunity_pathogen": _optional(_pathogen),
+        "vaccine_lookup_correction": _boolean,
         "max_age_proportion": float,
         "fixed_age_index": _optional(int),
         "flex_age_proportion": _optional(float),
@@ -324,6 +327,7 @@ def load_analysis_sources(path, section, fit_set=None):
         "school_age_children",
         "mistry_population",
         "beta_binomial_overdispersion",
+        "vaccine_lookup_correction",
         "maternal_immunity",
         "twopart_waning_immunity",
         "immunity_constraints",
@@ -364,6 +368,11 @@ def load_analysis_sources(path, section, fit_set=None):
                 if not isinstance(options[field], str):
                     raise ValueError(f"{field} must be a pathogen name")
                 options[field] = pathogens.TAXONOMY.parse(options[field])
+        if (
+            "vaccine_lookup_correction" in options
+            and type(options["vaccine_lookup_correction"]) is not bool
+        ):
+            raise ValueError("vaccine_lookup_correction must be a boolean")
         if "lockdown_type" in options:
             options["lockdown_type"] = Lockdown(options["lockdown_type"])
         result.append(

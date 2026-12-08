@@ -991,7 +991,11 @@ def x_to_params(
         n += 1
     if "RSV" in pathogen:
         MATERNAL_IMMUNITY = jnp.minimum(
-            1, MATERNAL_IMMUNITY + rsv_maternal_immunity(FULL_POINTS).reshape(-1, 1)
+            1,
+            MATERNAL_IMMUNITY
+            + rsv_maternal_immunity(
+                FULL_POINTS, lookup_correction=("clu" in option1)
+            ).reshape(-1, 1),
         )
     if "pathogen" not in option1:
         if lockdown.split("ODip", 1)[0] == "Default":
@@ -1384,7 +1388,9 @@ def x_to_params(
     if ("Influenza" in pathogen) and ("nvax" not in option1):
         protection_param = S_REL * P_OBS
         max_eff = (protection_param[-2] - protection_param[-1]) / protection_param[-2]
-        VAX_RATE = flu_eff_vax_rate(FULL_POINTS, max_eff)
+        VAX_RATE = flu_eff_vax_rate(
+            FULL_POINTS, max_eff, lookup_correction=("clu" in option1)
+        )
         # if NAG is greater than 7, duplicate the fifth row (index 4) to fill out the additional age groups
         if true_NAG == 8:
             VAX_RATE = jnp.concatenate(
@@ -1415,7 +1421,9 @@ def x_to_params(
         protection_param = S_REL * P_OBS
         max_eff0 = 1 - protection_param[-1]
         max_eff1 = (protection_param[-2] - protection_param[-1]) / protection_param[-2]
-        VAX_RATE = rsv_eff_vax_rate(FULL_POINTS, max_eff0, max_eff1)
+        VAX_RATE = rsv_eff_vax_rate(
+            FULL_POINTS, max_eff0, max_eff1, lookup_correction=("clu" in option1)
+        )
         if true_NAG == 8:
             VAX_RATE = jnp.concatenate(
                 (

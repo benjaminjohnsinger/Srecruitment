@@ -21,7 +21,11 @@ if "Cuda" in str(jax.devices()):
     print(f"Physical GPU assigned by Slurm: {os.environ.get('CUDA_VISIBLE_DEVICES')}")
 
 from data_processing import calculate_proportion_positive_incidence
-from control_parameters import ControlParameters, add_control_arguments, controls_from_args
+from control_parameters import (
+    ControlParameters,
+    add_control_arguments,
+    controls_from_args,
+)
 from likelihood import SIS_likelihood, peaks_and_times_likelihood, run_simulation
 from Parameters.times_and_contacts import *
 from plotting import calculate_observations_per_season, get_season_start
@@ -53,7 +57,9 @@ def get_likelihood(
 ):
     if isinstance(pathogen, ControlParameters):
         if any(value is not None for value in (lockdown, option1, option2)):
-            raise ValueError("Do not combine ControlParameters with legacy option strings")
+            raise ValueError(
+                "Do not combine ControlParameters with legacy option strings"
+            )
         if pathogen.fixed_age_index is not None and pathogen.fixed_age_index >= NAG:
             raise ValueError("fixed_age_index must be less than NAG")
         pathogen, lockdown, option1, option2 = pathogen.legacy_options()
@@ -61,8 +67,12 @@ def get_likelihood(
         from data_processing import validate_covid_exclusion_data
 
         validate_covid_exclusion_data(
-            dedup="dedup" in option1, dpx="dpx" in option1, sac="sac" in option1,
-            hosp=hosp, NAG=NAG, detrend="detrend" in option1,
+            dedup="dedup" in option1,
+            dpx="dpx" in option1,
+            sac="sac" in option1,
+            hosp=hosp,
+            NAG=NAG,
+            detrend="detrend" in option1,
         )
     if "mty" in option1 and ("sac" not in option1 or NAG != 7):
         raise ValueError("Mistry demographics require seven school-age groups")
@@ -682,9 +692,13 @@ if __name__ == "__main__":
         NAG = 65
     elif "sac" in option1:
         if "mty" in option1:
-            from Parameters.census_population import MISTRY_AGE_POP_sac as CENSUS_AGE_POP
+            from Parameters.census_population import (
+                MISTRY_AGE_POP_sac as CENSUS_AGE_POP,
+            )
         else:
-            from Parameters.census_population import CENSUS_AGE_POP_sac as CENSUS_AGE_POP
+            from Parameters.census_population import (
+                CENSUS_AGE_POP_sac as CENSUS_AGE_POP,
+            )
 
         NAG = 7
     elif "split" in option1:

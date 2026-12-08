@@ -7,18 +7,28 @@ import jax.numpy as jnp
 import pandas as pd
 from functools import cache
 import matplotlib.pyplot as plt
-from Parameters.census_population import AGE_GROUPS, AGE_GROUP_NAMES, POP_SIZE, AGING_RATE
+from Parameters.census_population import (
+    AGE_GROUPS,
+    AGE_GROUP_NAMES,
+    POP_SIZE,
+    AGING_RATE,
+)
+
 
 ############## Calculating effective vaccination rates ###############
 def get_jax_arrays_from_vax_csv(file, age_group_names=AGE_GROUP_NAMES):
-    vax_df = pd.read_csv(file, parse_dates=['month_start'])
-    vax_df.loc[:,'time'] = (vax_df['month_start'] - pd.to_datetime('1970-01-01')).dt.days
+    vax_df = pd.read_csv(file, parse_dates=["month_start"])
+    vax_df.loc[:, "time"] = (
+        vax_df["month_start"] - pd.to_datetime("1970-01-01")
+    ).dt.days
     if age_group_names is not None:
-        vax_pivot = vax_df.pivot(index='time', columns='age_group', values='rate')
+        vax_pivot = vax_df.pivot(index="time", columns="age_group", values="rate")
         # Reorder columns to match age_group_names order
         vax_pivot = vax_pivot.reindex(columns=age_group_names)
     else:
-        vax_pivot = vax_df[["time", "cumulative_proportion_vaccinated"]].set_index("time")
+        vax_pivot = vax_df[["time", "cumulative_proportion_vaccinated"]].set_index(
+            "time"
+        )
     # These results are cached, so they must be concrete arrays even when first
     # requested inside a jit/vmap trace; otherwise a tracer leaks into the cache.
     with jax.ensure_compile_time_eval():
@@ -26,76 +36,132 @@ def get_jax_arrays_from_vax_csv(file, age_group_names=AGE_GROUP_NAMES):
         vax_np = jnp.array(vax_pivot.values)
     return vax_idx, vax_np
 
+
 #### Influenza vax rates #####
 # ratio of vaccination in the general population to vaccination in KPSC patients
 KPSC_RATIO = 0.455 / 0.5793469238813651
 # flu vaccine efficacy by year
-EFF = (1/100) * jnp.array([37, 61, 51, 44, 39, 53, 7, 52, 19, 33, 25, 34, 37, 32, 23, 35, 37, 37]) # VE in 18-49yo (or age group containing this range) from studies that went into Data/Raw/vaccine-effectiveness-chart-2024.xlsx, with missing data filled in with mean (37)
-EFF_IDX = jnp.array([(pd.to_datetime('2008-10-01') + pd.DateOffset(years=i) - pd.to_datetime('1970-01-01')).days for i in range(18)])
+EFF = (
+    (1 / 100)
+    * jnp.array([37, 61, 51, 44, 39, 53, 7, 52, 19, 33, 25, 34, 37, 32, 23, 35, 37, 37])
+)  # VE in 18-49yo (or age group containing this range) from studies that went into Data/Raw/vaccine-effectiveness-chart-2024.xlsx, with missing data filled in with mean (37)
+EFF_IDX = jnp.array(
+    [
+        (
+            pd.to_datetime("2008-10-01")
+            + pd.DateOffset(years=i)
+            - pd.to_datetime("1970-01-01")
+        ).days
+        for i in range(18)
+    ]
+)
+
+
 # # rate of vaccination in the KPSC population by month and age group
 # VAX_RATE_IDX, VAX_RATE_NP = get_jax_arrays_from_vax_csv('Data/Processed/Influenza_vaccination_rates_by_month_and_age_group.csv')
 @cache
 def flu_vax_arrays():
-    return get_jax_arrays_from_vax_csv('Data/Processed/Influenza_vaccination_rates_by_month_and_age_group.csv')
+    return get_jax_arrays_from_vax_csv(
+        "Data/Processed/Influenza_vaccination_rates_by_month_and_age_group.csv"
+    )
+
+
 # calculate effective rate for an array of time points given a maximum efficacy, with seasons before 2015 using VAX_RATE data from 2015-2016 and seasons after 2025 using data from 2024-2025
-def flu_eff_vax_rate(t_arr, max_eff):
+def flu_eff_vax_rate(t_arr, max_eff, lookup_correction=0):
     vax_idx, vax_rates = flu_vax_arrays()
-    return _flu_eff_vax_rate_jit(t_arr, max_eff, vax_idx, vax_rates)
+    return _flu_eff_vax_rate_jit(
+        t_arr, max_eff, vax_idx, vax_rates, lookup_correction=lookup_correction
+    )
+
+
 @jax.jit
-def _flu_eff_vax_rate_jit(t_arr, max_eff, vax_idx, vax_rates):
+def _flu_eff_vax_rate_jit(t_arr, max_eff, vax_idx, vax_rates, lookup_correction=0):
     # Vectorized lookup for raw efficacy using searchsorted
     # Find the index of the season for each time point in t_arr
-    eff_indices = jnp.searchsorted(EFF_IDX, t_arr, side='right')
-    raw_eff = EFF[jnp.maximum(0, eff_indices)] # Use maximum to handle t before first season
+    eff_indices = jnp.searchsorted(EFF_IDX, t_arr, side="right") - lookup_correction
+    raw_eff = EFF[
+        jnp.maximum(0, eff_indices)
+    ]  # Use maximum to handle t before first season
 
     adj_eff = raw_eff / max_eff
     adj_eff = jnp.minimum(adj_eff, 1.0)
 
     # Define time boundaries
-    time_2015_start = 16709  # Days from 1970-01-01 to 2015-10-01
-    time_2024_end = 19997    # Days from 1970-01-01 to 2025-10-01
+    time_2015_start = (
+        16709  # Days from 1970-01-01 to 2015-10-01 (start of 2015-2016 season)
+    )
+    time_2024_start = (
+        19997  # Days from 1970-01-01 to 2024-10-01 (start of 2024-2025 season)
+    )
+    time_2024_end = (
+        20209  # Days from 1970-01-01 to 2025-05-01 (end of 2024-2025 season data)
+    )
 
     # --- Logic for times before the main data range ---
     day_in_season_pre = (t_arr - time_2015_start) % 365
     time_in_2015_season = time_2015_start + day_in_season_pre
-    vax_indices_pre = jnp.searchsorted(vax_idx, time_in_2015_season, side='right')
-    rate_pre = adj_eff[:, None] * vax_rates[vax_indices_pre] * KPSC_RATIO # adjust for KPSC ratio
+    vax_indices_pre = (
+        jnp.searchsorted(vax_idx, time_in_2015_season, side="right") - lookup_correction
+    )
+    rate_pre = (
+        adj_eff[:, None] * vax_rates[vax_indices_pre] * KPSC_RATIO
+    )  # adjust for KPSC ratio
 
     # --- Logic for times after the main data range ---
-    day_in_season_post = (t_arr - time_2024_end) % 365
-    time_in_2024_season = time_2024_end + day_in_season_post
-    vax_indices_post = jnp.searchsorted(vax_idx, time_in_2024_season, side='right')
+    day_in_season_post = (t_arr - time_2024_start) % 365
+    time_in_2024_season = time_2024_start + day_in_season_post
+    vax_indices_post = (
+        jnp.searchsorted(vax_idx, time_in_2024_season, side="right") - lookup_correction
+    )
     rate_post = adj_eff[:, None] * vax_rates[vax_indices_post] * KPSC_RATIO
 
     # --- Logic for times within the main data range ---
-    vax_indices_mid = jnp.searchsorted(vax_idx, t_arr, side='right')
+    vax_indices_mid = jnp.searchsorted(vax_idx, t_arr, side="right") - lookup_correction
     rate_mid = adj_eff[:, None] * vax_rates[vax_indices_mid] * KPSC_RATIO
 
     # Combine results based on time conditions
-    rate = jnp.where(t_arr[:, None] < time_2015_start, rate_pre,
-                     jnp.where(t_arr[:, None] > time_2024_end, rate_post, rate_mid))
+    rate = jnp.where(
+        t_arr[:, None] < time_2015_start,
+        rate_pre,
+        jnp.where(t_arr[:, None] > time_2024_end, rate_post, rate_mid),
+    )
     return rate
+
 
 #### RSV vax rates #####
 # RSV_VAX_RATE_IDX, RSV_VAX_RATE_NP = get_jax_arrays_from_vax_csv('Data/Processed/RSV_vaccination_rates_by_month_and_age_group.csv')
 @cache
 def rsv_vax_arrays():
-    return get_jax_arrays_from_vax_csv('Data/Processed/RSV_vaccination_rates_by_month_and_age_group.csv')
-RSV_VAX_EFF = 0.73 # CDC website
+    return get_jax_arrays_from_vax_csv(
+        "Data/Processed/RSV_vaccination_rates_by_month_and_age_group.csv"
+    )
+
+
+RSV_VAX_EFF = 0.73  # CDC website
+
+
 # nirsevimab rates
 # NIRSEVIMAB_RATE_IDX, NIRSEVIMAB_RATE_NP = get_jax_arrays_from_vax_csv('Data/Processed/Nirsevimab_rates_by_month_and_age_group.csv')
 @cache
 def nirsev_vax_arrays():
-    return get_jax_arrays_from_vax_csv('Data/Processed/Nirsevimab_rates_by_month_and_age_group.csv')
-NIRSEVIMAB_EFF = 0.98 # Hsiao et al., Pediatrics 2025
-def rsv_eff_vax_rate(t_arr, max_eff0, max_eff1):
+    return get_jax_arrays_from_vax_csv(
+        "Data/Processed/Nirsevimab_rates_by_month_and_age_group.csv"
+    )
+
+
+NIRSEVIMAB_EFF = 0.98  # Hsiao et al., Pediatrics 2025
+
+
+def rsv_eff_vax_rate(t_arr, max_eff0, max_eff1, lookup_correction=0):
     vax_idx, vax_rates = rsv_vax_arrays()
     nirsev_idx, nirsev_rates = nirsev_vax_arrays()
     # RSV vaccination rate
-    vax_indices = jnp.searchsorted(vax_idx, t_arr, side='right')
+    vax_indices = jnp.searchsorted(vax_idx, t_arr, side="right") - lookup_correction
     rate_vax = vax_rates[vax_indices]
     # Nirsevimab administration rate
-    nirsev_indices = jnp.searchsorted(nirsev_idx, t_arr, side='right')
+    nirsev_indices = (
+        jnp.searchsorted(nirsev_idx, t_arr, side="right") - lookup_correction
+    )
     rate_nirsev = nirsev_rates[nirsev_indices]
     # adjusted efficacy
     adj_eff_vax = jnp.minimum(RSV_VAX_EFF / max_eff1, 1.0)
@@ -106,60 +172,68 @@ def rsv_eff_vax_rate(t_arr, max_eff0, max_eff1):
     total_rate = eff_rate_vax + eff_rate_nirsev
     return total_rate
 
+
 #### RSV maternal immunity rates #####
 @cache
 def maternal_pvax_arrays():
-    return get_jax_arrays_from_vax_csv('Data/Processed/RSV_pregnant_vaccination_by_month.csv', age_group_names=None)
-MATERNAL_VAX_EFF = 0.82 # Kampmann et al., NEJM 2023
-def rsv_maternal_immunity(t_arr):
+    return get_jax_arrays_from_vax_csv(
+        "Data/Processed/RSV_pregnant_vaccination_by_month.csv", age_group_names=None
+    )
+
+
+MATERNAL_VAX_EFF = 0.82  # Kampmann et al., NEJM 2023
+
+
+def rsv_maternal_immunity(t_arr, lookup_correction=0):
     vax_idx, vax_rates = maternal_pvax_arrays()
-    vax_indices = jnp.searchsorted(vax_idx, t_arr, side='right')
+    vax_indices = jnp.searchsorted(vax_idx, t_arr, side="right") - lookup_correction
     p = vax_rates[vax_indices].squeeze()
     eff_p = p * MATERNAL_VAX_EFF
     return eff_p
 
+
 if __name__ == "__main__":
     # # Test the function and plot results
-    FULL_POINTS = jnp.arange(0, 22000)  # Example time points
-    print(flu_eff_vax_rate(FULL_POINTS, max_eff=0.5).shape)
+    FULL_POINTS = jnp.arange(0, 25000)  # Example time points
+    print(flu_eff_vax_rate(FULL_POINTS, max_eff=0.5, lookup_correction=1).shape)
     # S_REL = jnp.array([1, 0.3, 0.3*0.25])
     # P_OBS = jnp.array([1, 0.46, 0.31])
     # protection_param = S_REL * P_OBS
     # max_eff0 = 1-protection_param[-1]
     # max_eff1 = (protection_param[-2]-protection_param[-1])/protection_param[-2]
     # rates = rsv_eff_vax_rate(FULL_POINTS, max_eff0, max_eff1)
-    mat_imm = rsv_maternal_immunity(FULL_POINTS)
+    mat_imm = rsv_maternal_immunity(FULL_POINTS, lookup_correction=1)
     fig, ax = plt.subplots(figsize=(10, 6))
     # Convert time points to dates
-    dates = pd.to_datetime(FULL_POINTS, unit='D', origin='1970-01-01')
+    dates = pd.to_datetime(FULL_POINTS, unit="D", origin="1970-01-01")
     ax.plot(dates, mat_imm)
     ax.set_title("RSV Maternal Immunity")
     ax.set_ylabel("Proportion with Maternal Immunity")
     ax.set_xlabel("Date")
-    ax.set_xlim(pd.to_datetime('2015-01-01'), pd.to_datetime('2026-01-01'))
+    ax.set_xlim(pd.to_datetime("2015-01-01"), pd.to_datetime("2026-01-01"))
     plt.tight_layout()
-    plt.savefig("Figures/RSV_effective_maternal_immunity.png")
+    plt.savefig("Figures/RSV_effective_maternal_immunity_test261208.png")
 
     S_REL = jnp.array([1, 0.98, 0.69])
     P_OBS = jnp.array([1, 0.98, 0.78])
     protection_param = S_REL * P_OBS
-    max_eff_test = (protection_param[-2]-protection_param[-1])/protection_param[-2]
-    rates = flu_eff_vax_rate(FULL_POINTS, max_eff_test)
+    max_eff_test = (protection_param[-2] - protection_param[-1]) / protection_param[-2]
+    rates = flu_eff_vax_rate(FULL_POINTS, max_eff_test, lookup_correction=1)
     fig, ax = plt.subplots(figsize=(10, 6))
-    hsv_colors = plt.cm.hsv(-0.02+np.arange(7)/7)
-    hsv_colors[3] = plt.cm.hsv((3/7)+0.04)
+    hsv_colors = plt.cm.hsv(-0.02 + np.arange(7) / 7)
+    hsv_colors[3] = plt.cm.hsv((3 / 7) + 0.04)
     # Convert time points to dates
-    dates = pd.to_datetime(FULL_POINTS, unit='D', origin='1970-01-01')
-    
+    dates = pd.to_datetime(FULL_POINTS, unit="D", origin="1970-01-01")
+
     for i, age_group in enumerate(AGE_GROUP_NAMES):
         ax.plot(dates, rates[:, i], label=age_group, color=hsv_colors[i])
     ax.set_title("Effective Influenza Vaccination Rates by Age Group")
     ax.set_ylabel("Vaccination Rate Per Day")
     ax.set_xlabel("Date")
-    ax.set_xlim(pd.to_datetime('2015-01-01'), pd.to_datetime('2026-01-01'))
+    ax.set_xlim(pd.to_datetime("2015-01-01"), pd.to_datetime("2026-01-01"))
     ax.legend()
     plt.tight_layout()
-    plt.savefig("Figures/Influenza_effective_vaccination_rates_by_age_test260529.png")
+    plt.savefig("Figures/Influenza_effective_vaccination_rates_by_age_test261208.png")
 
 # ############## Processing vaccine/demographic data ###############
 # demographics = pd.read_sas("Data/Raw/KPSC/demographics_20260128.sas7bdat", format="sas7bdat", encoding="utf-8")
