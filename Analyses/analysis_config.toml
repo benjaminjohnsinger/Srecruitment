@@ -131,3 +131,13 @@ pathogen = "InfluenzaB"
 max_age_proportion = 0.035
 seed = 260612
 prune = 0
+
+[data_processing]
+focal_pathogens = [
+    "RSV",
+    "Metapneumovirus",
+    "Adenovirus",
+    "Parainfluenza3",
+    "InfluenzaA",
+    "InfluenzaB",
+]

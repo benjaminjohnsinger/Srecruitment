@@ -115,7 +115,7 @@ BP = Pathogen(
     parent=BACTERIA,
     nice_name="B. pertussis",
     short_name="Bp",
-    aliases=("BORDETELLA PERTUSSIS",),
+    aliases=("BORDETELLA PERTUSSIS", "Pertussis"),
 )
 CP = Pathogen(
     "CP",
@@ -123,7 +123,7 @@ CP = Pathogen(
     parent=BACTERIA,
     nice_name="C. pneumoniae",
     short_name="Cp",
-    aliases=("CHLAMYDOPHILA PNEUMONIAE",),
+    aliases=("CHLAMYDOPHILA PNEUMONIAE", "C.pneumoniae", "chlamydia"),
 )
 MP = Pathogen(
     "MP",
@@ -131,7 +131,7 @@ MP = Pathogen(
     parent=BACTERIA,
     nice_name="M. pneumoniae",
     short_name="Mp",
-    aliases=("MYCOPLASMA PNEUMONIAE",),
+    aliases=("MYCOPLASMA PNEUMONIAE", "M.pneumoniae", "mycoplasma"),
 )
 
 # Influenza
@@ -150,7 +150,7 @@ IAV = Pathogen(
     "InfluenzaA",
     parent=FLU,
     nice_name="Influenza A",
-    aliases=("INFLUENZA A", "INFLUENZA VIRUS A", "INFLUENZA A VIRUS"),
+    aliases=("INFLUENZA A", "INFLUENZA VIRUS A", "INFLUENZA A VIRUS", "fluA"),
 )
 H1 = Pathogen(
     "H1",
@@ -158,7 +158,7 @@ H1 = Pathogen(
     parent=IAV,
     nice_name="Influenza A H1",
     short_name="IAVH1",
-    aliases=("INFLUENZA A VIRUS SUBTYPE H1",),
+    aliases=("INFLUENZA A VIRUS SUBTYPE H1", "fluA_H1"),
 )
 H1N1 = Pathogen(
     "H1N1",
@@ -173,7 +173,7 @@ H1N1_09 = Pathogen(
     parent=H1N1,
     nice_name="Influenza A H1N1 2009",
     short_name="IAV H1N1 '09",
-    aliases=("INFLUENZA A H1N1 2009",),
+    aliases=("INFLUENZA A H1N1 2009", "fluA_h1n1"),
 )
 H3 = Pathogen(
     "H3",
@@ -181,14 +181,14 @@ H3 = Pathogen(
     parent=IAV,
     nice_name="Influenza A H3",
     short_name="IAV H3",
-    aliases=("INFLUENZA A VIRUS SUBTYPE/HEMAGGLUTININ H3",),
+    aliases=("INFLUENZA A VIRUS SUBTYPE/HEMAGGLUTININ H3", "fluA_H3"),
 )
 IBV = Pathogen(
     "IBV",
     "InfluenzaB",
     parent=FLU,
     nice_name="Influenza B",
-    aliases=("INFLUENZA B", "INFLUENZA B VIRUS", "INFLUENZA VIRUS B"),
+    aliases=("INFLUENZA B", "INFLUENZA B VIRUS", "INFLUENZA VIRUS B", "fluB"),
 )
 
 # RSV
@@ -198,14 +198,14 @@ RSVA = Pathogen(
     "RSVA",
     parent=RSV,
     nice_name="RSV A",
-    aliases=("RESPIRATORY SYNCYTIAL VIRUS SUBTYPE A",),
+    aliases=("RESPIRATORY SYNCYTIAL VIRUS SUBTYPE A", "rsvA"),
 )
 RSVB = Pathogen(
     "RSVB",
     "RSVB",
     parent=RSV,
     nice_name="RSV B",
-    aliases=("RESPIRATORY SYNCYTIAL VIRUS SUBTYPE B",),
+    aliases=("RESPIRATORY SYNCYTIAL VIRUS SUBTYPE B", "rsvB"),
 )
 
 # Coronaviruses
@@ -214,7 +214,7 @@ SARS2 = Pathogen(
     "SARS2",
     "SARS-CoV-2",
     parent=COV,
-    aliases=("SARS-COV-2 (COVID-19)",),
+    aliases=("SARS-COV-2 (COVID-19)", "covid"),
 )
 HCOV = Pathogen(
     "HCOV",
@@ -222,7 +222,7 @@ HCOV = Pathogen(
     parent=COV,
     nice_name="Seasonal Coronavirus",
     short_name="hCoV",
-    aliases=("HUMAN CORONAVIRUS 229E, HKU1, NL63 + OC43",),
+    aliases=("HUMAN CORONAVIRUS 229E, HKU1, NL63 + OC43", "coronavirus"),
 )
 HCOV_229E = Pathogen(
     "HCOV_229E",
@@ -264,37 +264,37 @@ PIV1 = Pathogen(
     "Parainfluenza1",
     parent=PIV,
     nice_name="Parainfluenza 1",
-    aliases=("PARAINFLUENZA VIRUS 1",),
+    aliases=("PARAINFLUENZA VIRUS 1", "paraflu1"),
 )
 PIV2 = Pathogen(
     "PIV2",
     "Parainfluenza2",
     parent=PIV,
     nice_name="Parainfluenza 2",
-    aliases=("PARAINFLUENZA VIRUS 2",),
+    aliases=("PARAINFLUENZA VIRUS 2", "paraflu2"),
 )
 PIV3 = Pathogen(
     "PIV3",
     "Parainfluenza3",
     parent=PIV,
     nice_name="Parainfluenza 3",
-    aliases=("PARAINFLUENZA VIRUS 3",),
+    aliases=("PARAINFLUENZA VIRUS 3", "paraflu3"),
 )
 PIV4 = Pathogen(
     "PIV4",
     "Parainfluenza4",
     parent=PIV,
     nice_name="Parainfluenza 4",
-    aliases=("PARAINFLUENZA VIRUS 4",),
+    aliases=("PARAINFLUENZA VIRUS 4", "paraflu4"),
 )
 
 # Picornaviruses (Enterovirus / Rhinovirus)
 EV = Pathogen(
     "EV",
-    "Enterovirus/Rhinovirus",
+    "Enterovirus-Rhinovirus",
     parent=VIRUS,
     nice_name="Enterovirus/Rhinovirus",
-    aliases=("ENTEROVIRUS", "ENTEROVIRUS/RHINOVIRUS"),
+    aliases=("ENTEROVIRUS", "ENTEROVIRUS/RHINOVIRUS", "Enterovirus", "enterovirus"),
 )
 HRV = Pathogen(
     "HRV",
@@ -307,14 +307,18 @@ HRV = Pathogen(
 
 # Other respiratory / enteric viruses
 ADV = Pathogen(
-    "ADV", "Adenovirus", parent=VIRUS, short_name="AdV", aliases=("ADENOVIRUS",)
+    "ADV",
+    "Adenovirus",
+    parent=VIRUS,
+    short_name="AdV",
+    aliases=("ADENOVIRUS", "adenovirus"),
 )
 MPV = Pathogen(
     "MPV",
     "Metapneumovirus",
     parent=VIRUS,
     short_name="hMPV",
-    aliases=("HUMAN METAPNEUMOVIRUS VIRUS",),
+    aliases=("HUMAN METAPNEUMOVIRUS VIRUS", "hmpv"),
 )
 RV = Pathogen(
     "RV", "Rotavirus", parent=VIRUS, nice_name="Rotavirus", aliases=("ROTAVIRUS",)

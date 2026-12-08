@@ -1,15 +1,56 @@
+import tomllib
 import time
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 from matplotlib import cm as colormaps
 from matplotlib import pyplot as plt
+import pathogens
+from pathogens import Pathogen
 from Parameters.census_population import *
+
+
+def load_focal_pathogens(
+    config_path: str | Path | None = None,
+) -> tuple[Pathogen, ...]:
+    if config_path is None:
+        config_path = Path(__file__).with_name("analysis_config.toml")
+    else:
+        config_path = Path(config_path)
+
+    with config_path.open("rb") as config_file:
+        config = tomllib.load(config_file)
+    settings = config.get("data_processing")
+    if not isinstance(settings, dict):
+        raise ValueError(f"Missing [data_processing] table in {config_path}")
+
+    labels = settings.get("focal_pathogens")
+    if (
+        not isinstance(labels, list)
+        or not labels
+        or any(not isinstance(label, str) for label in labels)
+    ):
+        raise ValueError(
+            f"[data_processing].focal_pathogens in {config_path} "
+            "must be a non-empty array of pathogen names"
+        )
+
+    focal_pathogens = tuple(pathogens.TAXONOMY.parse(label) for label in labels)
+    if len(set(focal_pathogens)) != len(focal_pathogens):
+        raise ValueError(
+            f"[data_processing].focal_pathogens in {config_path} "
+            "contains duplicate pathogens"
+        )
+    return focal_pathogens
+
 
 ################ Data processing functions ################
 
 
-def validate_covid_exclusion_data(*, dedup, sac, hosp, NAG, detrend=False, salvage=True):
+def validate_covid_exclusion_data(
+    *, dedup, sac, hosp, NAG, detrend=False, salvage=True
+):
     if not (dedup and sac and hosp and NAG == 7 and not detrend and salvage):
         raise ValueError(
             "Improved COVID exclusion requires deduplicated, seven-group school-age, "
@@ -21,11 +62,17 @@ def covid_exclusion_panel_counts(pathogen):
     """Load daily panel counts aligned with the COVID-exclusion hospitalization rates."""
     from Parameters.census_population import AGE_GROUP_NAMES_sac
 
+    pathogen = pathogens.TAXONOMY.parse(str(pathogen))
     counts = pd.read_csv(
         "Data/Processed/KPSC_ARI_hospitalized_pathogen_panel_test_counts_by_hosp_day_pathogen_age_group_sac_dedup_cvx.csv",
         parse_dates=["Hospitalization date"],
     )
-    counts = counts[counts["pathogen"] == pathogen]
+    pathogen_nodes = counts["pathogen"].map(pathogens.TAXONOMY.get)
+    counts = counts[
+        pathogen_nodes.map(
+            lambda node: node is not None and node.is_a(pathogen)
+        )
+    ]
     if counts.empty:
         raise ValueError(f"No improved COVID-exclusion panel data for {pathogen}")
     rates = pd.read_csv(
@@ -33,8 +80,13 @@ def covid_exclusion_panel_counts(pathogen):
         index_col=0,
         parse_dates=True,
     )
-    dates = pd.date_range(counts["Hospitalization date"].min(), counts["Hospitalization date"].max())
-    if not dates.isin(rates.index).all() or not dates.isin(counts["Hospitalization date"]).all():
+    dates = pd.date_range(
+        counts["Hospitalization date"].min(), counts["Hospitalization date"].max()
+    )
+    if (
+        not dates.isin(rates.index).all()
+        or not dates.isin(counts["Hospitalization date"]).all()
+    ):
         raise ValueError(f"Incomplete improved COVID-exclusion dates for {pathogen}")
     result = []
     for kind in ("Total", "Positive"):
@@ -42,10 +94,17 @@ def covid_exclusion_panel_counts(pathogen):
         if selected.empty:
             raise ValueError(f"No {kind} panel counts for {pathogen}")
         pivot = selected.pivot_table(
-            index="Hospitalization date", columns="age_group", values="count",
-            aggfunc="sum", fill_value=0,
+            index="Hospitalization date",
+            columns="age_group",
+            values="count",
+            aggfunc="sum",
+            fill_value=0,
         )
-        result.append(pivot.reindex(index=dates, columns=AGE_GROUP_NAMES_sac, fill_value=0).fillna(0))
+        result.append(
+            pivot.reindex(
+                index=dates, columns=AGE_GROUP_NAMES_sac, fill_value=0
+            ).fillna(0)
+        )
     return result
 
 
@@ -76,6 +135,8 @@ def calculate_proportion_positive_incidence(
     return_ci=False,
     improved_covid_exclusion=False,
 ):
+    pathogen = pathogens.TAXONOMY.parse(str(pathogen))
+    pathogen_name = pathogen.full_name
     if improved_covid_exclusion:
         validate_covid_exclusion_data(
             dedup=dedup, sac=sac, hosp=hosp, NAG=NAG, detrend=detrend, salvage=salvage
@@ -130,6 +191,7 @@ def calculate_proportion_positive_incidence(
                 "Data/Processed/KPSC_ARI_nonCOVID_hospitalizations_by_day_age_group_split"
                 + ["", "_dedup"][dedup]
                 + ["", "_detrended"][detrend]
+                + ["", "_cvx"][improved_covid_exclusion]
                 + ".csv",
                 index_col=0,
                 parse_dates=True,
@@ -144,7 +206,7 @@ def calculate_proportion_positive_incidence(
                 + "_day_pathogen_age_group"
                 + ["", "_sac"][sac]
                 + ["", "_dedup"][dedup]
-                + ["", "_EV"][pathogen == "Enterovirus" and not improved_covid_exclusion]
+                + ["", "_EV"][pathogen.is_a(pathogens.EV)]
                 + ["", "_cvx"][improved_covid_exclusion]
                 + ".csv",
                 index_col=0,
@@ -158,15 +220,21 @@ def calculate_proportion_positive_incidence(
                 + ["", "_hosp"][hosp]
                 + "_day_pathogen_age_group_split"
                 + ["", "_dedup"][dedup]
-                + ["", "_EV"][pathogen == "Enterovirus"]
+                + ["", "_EV"][pathogen.is_a(pathogens.EV)]
+                + ["", "_cvx"][improved_covid_exclusion]
                 + ".csv",
                 index_col=0,
                 parse_dates=True,
             )
 
     # Filter for specified pathogens
+    pathogen_nodes = daily_test_counts_complete["pathogen"].map(
+        pathogens.TAXONOMY.get
+    )
     pathogen_data = daily_test_counts_complete[
-        daily_test_counts_complete["pathogen"] == pathogen
+        pathogen_nodes.map(
+            lambda node: node is not None and node.is_a(pathogen)
+        )
     ]
 
     # Pivot to get positive and total counts by date and age group
@@ -240,7 +308,7 @@ def calculate_proportion_positive_incidence(
 
         # Save as separate CSV files with no index or column names
         positive_counts_filled.to_csv(
-            f"Data/Processed/KPSC_panel_{pathogen}_positive_counts"
+            f"Data/Processed/KPSC_panel_{pathogen_name}_positive_counts"
             + ["", "_hospday"][hosp]
             + ["", "_split"][NAG > 7]
             + ["", "_sac"][sac]
@@ -252,7 +320,7 @@ def calculate_proportion_positive_incidence(
             index=False,
         )
         total_counts_filled.to_csv(
-            f"Data/Processed/KPSC_panel_{pathogen}_total_counts"
+            f"Data/Processed/KPSC_panel_{pathogen_name}_total_counts"
             + ["", "_hospday"][hosp]
             + ["", "_split"][NAG > 7]
             + ["", "_sac"][sac]
@@ -590,10 +658,10 @@ def calculate_proportion_positive_incidence(
 def make_data_processing_illustrations(
     output_dir="Figures/DataProcessingIllustrations", pathogen="RSV"
 ):
-    from pathlib import Path
-
     import matplotlib.dates as mdates
 
+    pathogen = pathogens.TAXONOMY.parse(str(pathogen))
+    pathogen_name = pathogen.full_name
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -602,7 +670,7 @@ def make_data_processing_illustrations(
         index_col=0,
         parse_dates=True,
     )
-    panel_counts_suffix = "_EV" if pathogen == "Enterovirus" else ""
+    panel_counts_suffix = "_EV" if pathogen.is_a(pathogens.EV) else ""
     daily_panel_counts = pd.read_csv(
         "Data/Processed/KPSC_ARI_hospitalized_pathogen_panel_test_counts_by_hosp_day_pathogen_age_group_sac_dedup"
         f"{panel_counts_suffix}.csv",
@@ -611,7 +679,9 @@ def make_data_processing_illustrations(
 
     weekly_hospitalizations = daily_hospitalizations.sum(axis=1).resample("W").sum()
     pathogen_panel_counts = daily_panel_counts[
-        (daily_panel_counts["pathogen"] == pathogen)
+        daily_panel_counts["pathogen"]
+        .map(pathogens.TAXONOMY.get)
+        .map(lambda node: node is not None and node.is_a(pathogen))
         & (daily_panel_counts["result_type"] == "Total")
     ]
     daily_pathogen_panel_counts = pathogen_panel_counts.groupby("Hospitalization date")[
@@ -643,11 +713,11 @@ def make_data_processing_illustrations(
         sac=True,
     )["Total"]
     pathogen_slug = "".join(
-        character.lower() if character.isalnum() else "_" for character in pathogen
+        character.lower() if character.isalnum() else "_" for character in pathogen_name
     ).strip("_")
     panel_test_filename = (
         "respiratory_panel_tests"
-        if pathogen == "RSV"
+        if pathogen.is_a(pathogens.RSV)
         else f"{pathogen_slug}_panel_tests"
     )
     illustrations = [
@@ -728,30 +798,6 @@ def load_and_filter_test_data(remove_salvage=True, salvage_only=False):
             "Data/Raw/KPSC/Viral_Transmission_RSV_TestResults_20250623.xlsx"
         )
 
-        # Rename columns to match pathogen names in test_data
-        rsv_salvage_data = rsv_salvage_data.rename(
-            columns={
-                "adenovirus": "ADENOVIRUS",
-                "chlamydia": "CHLAMYDOPHILA PNEUMONIAE",
-                "coronavirus": "HUMAN CORONAVIRUS 229E, HKU1, NL63 + OC43",  # x
-                "covid": "SARS-COV-2 (COVID-19)",
-                "enterovirus": "ENTEROVIRUS",
-                "fluA": "INFLUENZA VIRUS A",  # x
-                "fluA_H1": "INFLUENZA A H1N1 2009",
-                "fluA_H3": "INFLUENZA A VIRUS SUBTYPE H3",
-                "fluA_h1n1": "INFLUENZA A VIRUS SUBTYPE H1",
-                "fluB": "INFLUENZA VIRUS B",  # x
-                "hmpv": "HUMAN METAPNEUMOVIRUS VIRUS",
-                "mycoplasma": "MYCOPLASMA PNEUMONIAE",
-                "paraflu1": "PARAINFLUENZA VIRUS 1",
-                "paraflu2": "PARAINFLUENZA VIRUS 2",
-                "paraflu3": "PARAINFLUENZA VIRUS 3",
-                "paraflu4": "PARAINFLUENZA VIRUS 4",
-                "rsvA": "RESPIRATORY SYNCYTIAL VIRUS SUBTYPE A",
-                "rsvB": "RESPIRATORY SYNCYTIAL VIRUS SUBTYPE B",
-            }
-        )
-
         # Reshape rsv_salvage_data to long format
         rsv_salvage_data = rsv_salvage_data.melt(
             id_vars=["StudyID", "collect_date", "lab_type"],
@@ -763,8 +809,21 @@ def load_and_filter_test_data(remove_salvage=True, salvage_only=False):
             rsv_salvage_data["collect_date"]
         ).dt.normalize()
 
+        test_data["_pathogen_node"] = test_data["pathogen"].map(
+            pathogens.TAXONOMY.get
+        )
+        rsv_salvage_data["_pathogen_node"] = rsv_salvage_data["pathogen"].map(
+            pathogens.TAXONOMY.parse
+        )
+
         # Prepare columns for merge
-        merge_cols = ["StudyID", "Test date", "pathogen", "result_val", "lab_type"]
+        merge_cols = [
+            "StudyID",
+            "Test date",
+            "_pathogen_node",
+            "result_val",
+            "lab_type",
+        ]
         rsv_salvage_renamed = rsv_salvage_data.rename(
             columns={"collect_date": "Test date"}
         )
@@ -780,14 +839,14 @@ def load_and_filter_test_data(remove_salvage=True, salvage_only=False):
         )
 
         if salvage_only:
-            test_data = (
-                merged[merged["_merge"] == "both"].drop(columns=["_merge"]).copy()
+            test_data = merged[merged["_merge"] == "both"].drop(
+                columns=["_merge", "_pathogen_node"]
             )
             return test_data
 
         # Keep only rows not in rsv_salvage_data
-        test_data = (
-            merged[merged["_merge"] == "left_only"].drop(columns=["_merge"]).copy()
+        test_data = merged[merged["_merge"] == "left_only"].drop(
+            columns=["_merge", "_pathogen_node"]
         )
 
     # print(f"Time to filter test data: {time.time() - time_start:.2f}s")
@@ -795,59 +854,21 @@ def load_and_filter_test_data(remove_salvage=True, salvage_only=False):
 
 
 def filter_to_panel_tests(test_data, date_name="Test date"):
-    pathogen_names = {
-        "RSV": [
-            "RESPIRATORY SYNCYTIAL VIRUS",
-            "RESPIRATORY SYNCYTIAL VIRUS SUBTYPE A",
-            "RESPIRATORY SYNCYTIAL VIRUS SUBTYPE B",
-        ],
-        "InfluenzaA": [
-            "INFLUENZA A",
-            "INFLUENZA A H1N1 2009",
-            "INFLUENZA A VIRUS",
-            "INFLUENZA A VIRUS SUBTYPE H1",
-            "INFLUENZA A VIRUS SUBTYPE/HEMAGGLUTININ H3",
-            "INFLUENZA VIRUS A",
-        ],
-        "InfluenzaB": [
-            "INFLUENZA B",
-            "INFLUENZA VIRUS B",
-        ],
-        "Metapneumovirus": [
-            "HUMAN METAPNEUMOVIRUS VIRUS",
-        ],
-        "Adenovirus": [
-            "ADENOVIRUS",
-        ],
-        "Parainfluenza1": ["PARAINFLUENZA VIRUS 1"],
-        "Parainfluenza2": ["PARAINFLUENZA VIRUS 2"],
-        "Parainfluenza3": ["PARAINFLUENZA VIRUS 3"],
-        "Parainfluenza4": ["PARAINFLUENZA VIRUS 4"],
-        "Rhinovirus": ["ENTEROVIRUS/RHINOVIRUS"],
-        "Pertussis": ["BORDETELLA PERTUSSIS"],
-        "M.pneumoniae": ["MYCOPLASMA PNEUMONIAE"],
-        "C.pneumoniae": ["CHLAMYDOPHILA PNEUMONIAE"],
-        "SARS-CoV-2": ["SARS-COV-2 (COVID-19)"],
-        "Enterovirus": ["ENTEROVIRUS/RHINOVIRUS"],
-    }
-    # replace pathogen names with group names
-    # Create a single mapping dictionary from all pathogen names to group names
-    reverse_names = [{v: k for v in values} for k, values in pathogen_names.items()]
-    reverse_names = {k: v for d in reverse_names for k, v in d.items()}
-    test_data.loc[:, "pathogen"] = test_data["pathogen"].map(reverse_names)
+    test_data = test_data.copy()
+    test_data.loc[:, "pathogen"] = test_data["pathogen"].map(
+        pathogens.TAXONOMY.get
+    )
     test_data = test_data[test_data["pathogen"].notna()]
+    focal_pathogens = load_focal_pathogens()
 
-    pathogen_list = [
-        "InfluenzaA",
-        "InfluenzaB",
-        "RSV",
-        "Metapneumovirus",
-        "Adenovirus",
-        "Parainfluenza3",
-    ]
-    # Keep only panel tests, i.e. there is a test for each pathogen in the list (that is, containing the string for each pathogen in the list in the pathogen column) for a given StudyID and test date
     panel_test_groups = test_data.groupby(["StudyID", date_name])["pathogen"].apply(
-        lambda x: all(any(p == pathogen for pathogen in x) for p in pathogen_list)
+        lambda values: all(
+            any(
+                node is not None and node.is_a(required)
+                for node in values
+            )
+            for required in focal_pathogens
+        )
     )
     test_data = (
         test_data.set_index(["StudyID", date_name])
@@ -1097,6 +1118,7 @@ if __name__ == "__main__" and False:
 
 ####
 if __name__ == "__main__":
+    focal_pathogens = load_focal_pathogens()
     from Parameters.census_population import AGE_GROUP_NAMES_sac as AGE_GROUP_NAMES
     from Parameters.census_population import AGE_GROUPS_sac as AGE_GROUPS
 
@@ -1194,31 +1216,21 @@ if __name__ == "__main__":
     print(test_data[(test_data["result_val"] == "Positive")]["age"].value_counts())
 
     # find total number of test-positive ARI hospitalizations with any non-covid pathogen, and total number of test-positive hospitalizations with the six focal pathogens
+    pathogen_nodes = test_data["pathogen"].map(pathogens.TAXONOMY.get)
+    is_covid = pathogen_nodes.map(
+        lambda pathogen: pathogen is not None and pathogen.is_a(pathogens.SARS2)
+    )
     test_positive_non_covid = test_data[
-        (test_data["result_val"] == "Positive")
-        & (test_data["pathogen"] != "SARS-COV-2 (COVID-19)")
+        (test_data["result_val"] == "Positive") & ~is_covid
     ]
-    test_positive_focal = test_data[
-        (test_data["result_val"] == "Positive")
-        & (
-            test_data["pathogen"].isin(
-                [
-                    "INFLUENZA VIRUS B",
-                    "INFLUENZA VIRUS A",
-                    "RESPIRATORY SYNCYTIAL VIRUS SUBTYPE B",
-                    "RESPIRATORY SYNCYTIAL VIRUS SUBTYPE A",
-                    "RESPIRATORY SYNCYTIAL VIRUS",
-                    "INFLUENZA A VIRUS",
-                    "INFLUENZA VIRUS",
-                    "INFLUENZA A VIRUS SUBTYPE H1",
-                    "INFLUENZA A H1N1 2009",
-                    "INFLUENZA A VIRUS SUBTYPE/HEMAGGLUTININ H3",
-                    "HUMAN METAPNEUMOVIRUS VIRUS",
-                    "ADENOVIRUS",
-                    "PARAINFLUENZA VIRUS 3",
-                ]
-            )
+    is_focal_pathogen = pathogen_nodes.map(
+        lambda value: any(
+            value is not None and value.is_a(focal_pathogen)
+            for focal_pathogen in focal_pathogens
         )
+    )
+    test_positive_focal = test_data[
+        (test_data["result_val"] == "Positive") & is_focal_pathogen
     ]
     print(
         f"Total test-positive non-COVID ARI hospitalizations: {test_positive_non_covid['StudyID'].nunique()}"
@@ -1248,7 +1260,7 @@ if __name__ == "__main__":
 
     # # save daily hospitalization counts and pop by age group month for use in incidence calculation
     daily_hospitalization_counts.to_csv(
-        "Data/Processed/KPSC_ARI_nonCOVID_hospitalizations_by_day_age_group_sac_dedup_cvx.csv"
+        "Data/Processed/KPSC_ARI_nonCOVID_hospitalizations_by_day_age_group_sac_dedup_cvx_test.csv"
     )
     # pop_by_age_group_month.to_csv(
     #     "Data/Processed/KPSC_population_by_age_group_monthly_sac.csv"
@@ -1256,7 +1268,7 @@ if __name__ == "__main__":
 
     # load counts and pop by age group month from csv files
     daily_hospitalization_counts = pd.read_csv(
-        "Data/Processed/KPSC_ARI_nonCOVID_hospitalizations_by_day_age_group_sac_dedup_cvx.csv",
+        "Data/Processed/KPSC_ARI_nonCOVID_hospitalizations_by_day_age_group_sac_dedup_cvx_test.csv",
         index_col=0,
         parse_dates=True,
     )
@@ -1270,12 +1282,12 @@ if __name__ == "__main__":
         pop_by_age_group_month.resample("D").ffill(), axis=1
     )
     daily_hospitalization_rates.to_csv(
-        "Data/Processed/KPSC_ARI_nonCOVID_hospitalization_rates_by_day_age_group_sac_dedup_cvx.csv"
+        "Data/Processed/KPSC_ARI_nonCOVID_hospitalization_rates_by_day_age_group_sac_dedup_cvx_test.csv"
     )
     # # # save daily test counts for use in incidence calculation
     daily_test_counts = daily_test_counts.set_index("Hospitalization date")
     daily_test_counts.to_csv(
-        "Data/Processed/KPSC_ARI_hospitalized_pathogen_panel_test_counts_by_hosp_day_pathogen_age_group_sac_dedup_cvx.csv"
+        "Data/Processed/KPSC_ARI_hospitalized_pathogen_panel_test_counts_by_hosp_day_pathogen_age_group_sac_dedup_cvx_test.csv"
     )
 
     NAG = len(AGE_GROUP_NAMES)
@@ -1284,7 +1296,7 @@ if __name__ == "__main__":
 
     # load daily test counts
     daily_test_counts = pd.read_csv(
-        "Data/Processed/KPSC_ARI_hospitalized_pathogen_panel_test_counts_by_hosp_day_pathogen_age_group_sac_dedup_cvx.csv",
+        "Data/Processed/KPSC_ARI_hospitalized_pathogen_panel_test_counts_by_hosp_day_pathogen_age_group_sac_dedup_cvx_test.csv",
         index_col=0,
         parse_dates=True,
     )
@@ -1328,7 +1340,7 @@ if __name__ == "__main__":
         ax[1, 0].set_ylabel("Proportion Positive / Total Tests (scaled)")
         plt.tight_layout()
         plt.savefig(
-            f"Figures/KPSC_panel_{pathogen}_proportion_positive_and_total_tests_by_age_group_monthly_sac_dedup_cvx.png",
+            f"Figures/KPSC_panel_{pathogen}_proportion_positive_and_total_tests_by_age_group_monthly_sac_dedup_cvx_test.png",
             dpi=300,
         )
 
