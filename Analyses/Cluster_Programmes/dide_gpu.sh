@@ -1,10 +1,10 @@
 #!/bin/bash
 #SBATCH --job-name=mtycvx
 #SBATCH --gres=gpu:nvidia_l40s:1
-#SBATCH --time=48:00:00
+#SBATCH --time=24:00:00
 
 # Array job specifications:
-#SBATCH --array=0-5
+#SBATCH --array=0-9
 #SBATCH --output=%x_%A_%a.out
 #SBATCH --error=%x_%A_%a.err
 
@@ -16,19 +16,25 @@ echo $CUDA_VISIBLE_DEVICES
 
 source ~/Srecruitment/jax_env/bin/activate
 
-pathogens=("RSV" "Metapneumovirus" "Parainfluenza3" "Adenovirus" "InfluenzaA" "InfluenzaB")
-seeds=(261207 261207 261207 261207 261207 261207)
-maxage=(0.028 0.006 0.004 0.003 0.035 0.035)
-fixage=("None" 0 "None" "None" "None" "None")
+pathogens=("RSV" "Metapneumovirus" "Parainfluenza3" "Adenovirus" "InfluenzaA" "InfluenzaB" \
+           "Metapneumovirus" "Metapneumovirus" "Metapneumovirus" "Metapneumovirus")
+seeds=(261207 261207 261207 261207 261207 261207 \
+       260622 260622 260622 260622)
+maxage=(0.028 0.006 0.004 0.003 0.035 0.035 \
+        0.007 0.005 0.008 0.004)
+fixage=("None" 0 "None" "None" "None" "None" \
+       0 0 0 0)
 
 control_args=(
     --lockdown_type Exponential
     --omicron_dip True
     --omicron_dip_floor 0.25
-    --deduplicate True
+    --deduplicate False
+    --exclude_duplicates True
     --improved_covid_exclusion True
     --school_age_children True
     --mistry_population True
+    --vaccine_lookup_correction True
     --beta_binomial_overdispersion True
     --immunity_constraints True
     --import_multiplier 1e-9
