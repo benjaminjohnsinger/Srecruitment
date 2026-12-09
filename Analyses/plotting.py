@@ -2,6 +2,7 @@
 ## BJS September 2024
 
 import re
+import warnings
 from dataclasses import replace
 
 import corner
@@ -14,7 +15,19 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import scipy as sp
-from diffrax import Dopri5, ODETerm, PIDController, SaveAt, diffeqsolve
+from diffrax import (
+    ConstantStepSize,
+    ControlTerm,
+    Dopri5,
+    Euler,
+    MultiTerm,
+    ODETerm,
+    PIDController,
+    RESULTS,
+    SaveAt,
+    VirtualBrownianTree,
+    diffeqsolve,
+)
 from matplotlib import cm as colormaps
 from matplotlib import ticker
 from matplotlib.collections import LineCollection
@@ -39,7 +52,7 @@ from utils import (
 N_C = 2
 N_S = 3
 # NAG = 7
-from JAX_ODEs import deltas
+from JAX_ODEs import deltas, stochastic_deltas
 
 ##### General plotting parameters #####
 hsv_colors = colormaps.hsv(-0.02 + np.arange(7) / 7)
@@ -3104,6 +3117,54 @@ def _fit_incidence_drawer(
     return monthly_dates, draw
 
 
+def _all_age_model_incidence(ys, points, p_time_to_obs, NAG):
+    """Aggregate expected observed incidence to monthly all-age rates."""
+    times = np.asarray(points)
+    start_index = np.argmin(times <= date_to_t("2015-10-01"))
+    end_index = np.argmin(times <= date_to_t("2025-05-01"))
+    if end_index <= start_index:
+        end_index = len(times)
+
+    daily_dates = pd.DatetimeIndex(
+        [t_to_date(t) for t in times[start_index + 1 : end_index]]
+    )
+    if not len(daily_dates):
+        raise ValueError("The supplied points do not overlap the plotting interval.")
+
+    months = daily_dates.to_period("M")
+    monthly_dates = pd.date_range(
+        months[0].start_time, months[-1].start_time, freq="MS"
+    )
+    bin_ids = months.asi8 - months.asi8[0]
+    first_indices = np.flatnonzero(np.r_[True, months.asi8[1:] != months.asi8[:-1]])
+
+    ys = np.asarray(ys)
+    if ys.ndim != 2:
+        raise ValueError("A single trajectory must have shape (time, state).")
+    if ys.shape[1] == NAG + 1:
+        observed_counts = ys[:, :NAG]
+        population = ys[:, NAG]
+    else:
+        observed_counts = ys[:, -NAG:]
+        population = np.asarray(calculate_population_size(ys.T, NAG=NAG)).sum(axis=1)
+
+    daily_incidence = np.diff(observed_counts, axis=0)
+    expected = np.zeros_like(daily_incidence, dtype=float)
+    for delay, weight in enumerate(np.asarray(p_time_to_obs)):
+        expected += np.roll(daily_incidence, delay, axis=0) * weight
+    expected = expected[start_index : end_index - 1].sum(axis=1)
+    population = population[start_index + 1 : end_index]
+    if len(expected) != len(bin_ids) or len(population) != len(bin_ids):
+        raise ValueError("Trajectory points must span the plotting interval exactly.")
+
+    monthly_expected = np.bincount(
+        bin_ids, weights=expected, minlength=len(monthly_dates)
+    )
+    monthly_population = population[first_indices]
+    incidence_per_100k = 100_000 * monthly_expected / monthly_population
+    return monthly_dates, incidence_per_100k
+
+
 def _fit_draw_keys(overdispersions):
     if np.any(~np.isfinite(overdispersions)) or np.any(
         (overdispersions < 0) | (overdispersions >= 1)
@@ -3381,6 +3442,253 @@ def plot_fits(
             NAG,
             colors,
         )
+
+
+def _filter_stochastic_fit_paths(saved_paths, successful, pathogen):
+    saved_paths = np.asarray(saved_paths)
+    successful = np.asarray(successful, dtype=bool)
+    finite = np.isfinite(saved_paths).all(axis=(1, 2))
+    valid = successful & finite
+    if not valid.all():
+        warnings.warn(
+            f"{pathogen}: skipping {np.count_nonzero(~valid)} stochastic "
+            f"trajectories ({np.count_nonzero(~successful)} failed, "
+            f"{np.count_nonzero(~finite)} non-finite).",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+    return saved_paths[valid]
+
+
+def _simulate_stochastic_fit_paths(
+    params, initial_state, points, NAG, n_simulations, dt0, seed, pathogen
+):
+    times = np.asarray(points, dtype=float)
+    t0, t1 = float(times[0]), float(times[-1])
+    max_steps = int(np.ceil((t1 - t0) / dt0)) + 1
+    n_events = stochastic_deltas(t0, initial_state, params).shape[1]
+
+    def save_incidence_state(_, state, args):
+        n_susceptibility_classes = args.s_rel.shape[0]
+        compartments = state[1:].reshape((2 * n_susceptibility_classes + 1, NAG))
+        population = jnp.sum(compartments[: 2 * n_susceptibility_classes], axis=0)
+        population = population.at[0].add(state[0]).sum()
+        return jnp.concatenate((state[-NAG:], jnp.reshape(population, (1,))))
+
+    saveat = SaveAt(ts=jnp.asarray(points), fn=save_incidence_state)
+
+    def simulate_one(params, initial_state, key):
+        brownian = VirtualBrownianTree(
+            t0=t0,
+            t1=t1,
+            tol=dt0 / 4,
+            shape=(n_events,),
+            key=key,
+        )
+        terms = MultiTerm(
+            ODETerm(deltas),
+            ControlTerm(stochastic_deltas, brownian),
+        )
+        solution = diffeqsolve(
+            terms,
+            Euler(),
+            t0=t0,
+            t1=t1,
+            dt0=dt0,
+            y0=initial_state,
+            args=params,
+            saveat=saveat,
+            stepsize_controller=ConstantStepSize(),
+            max_steps=max_steps,
+            throw=False,
+        )
+        return solution.ys, jnp.asarray(solution.result == RESULTS.successful)
+
+    keys = jax.random.split(jax.random.PRNGKey(seed), n_simulations)
+    simulate_batch = jax.jit(jax.vmap(simulate_one, in_axes=(None, None, 0)))
+    saved_paths, successful = simulate_batch(params, initial_state, keys)
+    return _filter_stochastic_fit_paths(saved_paths, successful, pathogen)
+
+
+def plot_stochastic_fits(
+    sources: FitSourceSet,
+    points,
+    state0,
+    NAG=7,
+    n_simulations=400,
+    dt0=1.0,
+    random_seed=260604,
+    colors=None,
+):
+    """Plot median-parameter deterministic incidence with stochastic paths.
+
+    Stochastic paths branch from the deterministic state at the first plotted
+    time. Model incidence is used directly, omitting plot_fits' test-count and
+    beta-binomial observation draws. Failed or non-finite paths are omitted
+    with a warning; a failed deterministic solve leaves its panel empty.
+    """
+    if len(sources) != 6:
+        raise ValueError("The stochastic fit figure requires six pathogen sources.")
+    if (
+        not isinstance(n_simulations, int)
+        or isinstance(n_simulations, bool)
+        or n_simulations < 1
+    ):
+        raise ValueError("n_simulations must be a positive integer.")
+    if not np.isfinite(dt0) or dt0 <= 0:
+        raise ValueError("dt0 must be a positive finite number of days.")
+
+    sources.validate_shared(
+        "deduplicate",
+        "exclude_duplicates",
+        "improved_covid_exclusion",
+        "school_age_children",
+    )
+    points = jnp.asarray(points)
+    point_values = np.asarray(points)
+    if (
+        point_values.ndim != 1
+        or len(point_values) < 2
+        or np.any(np.diff(point_values) <= 0)
+    ):
+        raise ValueError("points must be a strictly increasing one-dimensional array.")
+    state0 = jnp.asarray(state0).reshape(-1)
+    expected_state_size = 1 + (2 * N_S + 1) * NAG
+    if state0.size != expected_state_size:
+        raise ValueError("state0 shape does not match NAG and model compartments.")
+
+    from likelihood import run_simulation
+
+    figure, axes = plt.subplots(2, 3, figsize=(9, 5), sharex=True, layout="constrained")
+    axes_flat = axes.flat
+    palette = colors if colors is not None else hsv_colors
+
+    for pathogen_idx, source in enumerate(sources):
+        controls = source.controls
+        pathogen = controls.pathogen.full_name
+        ax = axes_flat[pathogen_idx]
+        ax.set_title(nice_names.get(pathogen, pathogen))
+        print(
+            f"Simulating stochastic fits: {pathogen} "
+            f"({pathogen_idx + 1}/6, {n_simulations} paths)",
+            flush=True,
+        )
+        chain = _load_source_chain(source, prefix="")
+        median_parameters = jnp.asarray(np.median(chain, axis=0))
+        params = x_to_params(median_parameters, controls, NAG=NAG)
+        deterministic_solution = run_simulation(
+            params, state0, int(point_values[-1]), points, NAG=NAG
+        )
+        deterministic_ys = np.asarray(deterministic_solution.ys)
+        if (
+            deterministic_solution.result != RESULTS.successful
+            or not np.isfinite(deterministic_ys).all()
+        ):
+            warnings.warn(
+                f"{pathogen}: deterministic Diffrax solve failed or produced "
+                "non-finite output; skipping this panel.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+            ax.text(
+                0.5, 0.5, "Deterministic solve failed",
+                ha="center", va="center", transform=ax.transAxes,
+            )
+            continue
+
+        p_time_to_obs, _ = _fit_pathogen_data(controls, NAG)
+        dates, deterministic_incidence = _all_age_model_incidence(
+            deterministic_ys, points, p_time_to_obs, NAG
+        )
+        if not np.isfinite(deterministic_incidence).all():
+            warnings.warn(
+                f"{pathogen}: deterministic incidence is non-finite; "
+                "skipping this panel.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+            ax.text(
+                0.5, 0.5, "Deterministic incidence non-finite",
+                ha="center", va="center", transform=ax.transAxes,
+            )
+            continue
+        initial_state = deterministic_solution.ys[0]
+        stochastic_ys = _simulate_stochastic_fit_paths(
+            params,
+            initial_state,
+            points,
+            NAG,
+            n_simulations,
+            dt0,
+            random_seed + pathogen_idx,
+            pathogen,
+        )
+        if len(stochastic_ys):
+            stochastic_incidence = np.stack(
+                [
+                    _all_age_model_incidence(path, points, p_time_to_obs, NAG)[1]
+                    for path in stochastic_ys
+                ]
+            )
+            finite_incidence = np.isfinite(stochastic_incidence).all(axis=1)
+            if not finite_incidence.all():
+                warnings.warn(
+                    f"{pathogen}: skipping {np.count_nonzero(~finite_incidence)} "
+                    "stochastic trajectories with non-finite incidence.",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+            stochastic_incidence = stochastic_incidence[finite_incidence]
+        else:
+            stochastic_incidence = np.empty((0, len(dates)))
+        color = palette[pathogen_idx]
+        if len(stochastic_incidence):
+            _add_fit_collection(
+                ax,
+                dates,
+                stochastic_incidence,
+                color=color,
+                alpha=_fit_alpha(n_simulations),
+                label="Stochastic paths" if pathogen_idx == 0 else None,
+            )
+        ax.plot(
+            dates,
+            deterministic_incidence,
+            color="black",
+            linewidth=1,
+            label="Median-parameter ODE" if pathogen_idx == 0 else None,
+            zorder=3,
+        )
+        ax.axhline(0, color="grey", linewidth=0.4, zorder=0)
+        x_end = dates[-1]
+        if dates[0] == dates[-1]:
+            x_end = x_end + pd.offsets.MonthBegin(1)
+        ax.set_xlim(dates[0], x_end)
+        ax.set_xticks(
+            pd.to_datetime(
+                [
+                    "2016-01-01",
+                    "2017-01-01",
+                    "2018-01-01",
+                    "2019-01-01",
+                    "2020-01-01",
+                    "2021-01-01",
+                    "2022-01-01",
+                    "2023-01-01",
+                    "2024-01-01",
+                    "2025-01-01",
+                ]
+            )
+        )
+        ax.tick_params(axis="x", labelrotation=45, labelsize=7)
+        ax.tick_params(axis="y", labelsize=7)
+        if pathogen_idx % 3 == 0:
+            ax.set_ylabel("Monthly incidence per 100,000")
+        if pathogen_idx == 0:
+            ax.legend(frameon=False, fontsize=7)
+
+    figure.supxlabel("Date")
+    return figure, axes
 
 
 def _plot_total_fit_data(ax, controls):
@@ -5487,6 +5795,11 @@ if __name__ == "__main__":
     option2s = [source.controls.option2 for source in sources]
     seeds = [source.seed for source in sources]
     pruners = [source.prune for source in sources]
+
+    fig, ax = plot_stochastic_fits(
+        sources, POINTS, STATE0, n_simulations=400, colors=colors
+    )
+    plt.savefig("Figures/test_stochastic.png")
     # # walkers = [32, 34, 34, 34, 32, 32]
     # print_infection_table(
     #     sources, POINTS, STATE0, n_samples=args.n_samples, random_seed=args.seed
@@ -5519,105 +5832,105 @@ if __name__ == "__main__":
     # plt.savefig("Figures/Figure1.pdf", dpi=300, bbox_inches='tight')
     # plt.close()
 
-    # ==========================================
-    # Figure 2: Fits and Susceptibility Figure
-    # ==========================================
-    sample_size = 400
-    fig = plt.figure(figsize=(6.5, 7), layout="constrained")
-    subfigs = fig.subfigures(4, 1, height_ratios=[2.3, 5, 1.15, 0.1])
+    # # ==========================================
+    # # Figure 2: Fits and Susceptibility Figure
+    # # ==========================================
+    # sample_size = 400
+    # fig = plt.figure(figsize=(6.5, 7), layout="constrained")
+    # subfigs = fig.subfigures(4, 1, height_ratios=[2.3, 5, 1.15, 0.1])
 
-    axes_A = subfigs[0].subplots(2, 3, sharex=True)
-    axes_B = subfigs[1].subplots(7, 6, sharex=False, sharey=False)
-    axes_C = subfigs[2].subplots(1, 6, sharex=False, sharey=False)
-    plot_figure2_panels(
-        axes_A,
-        axes_B,
-        axes_C,
-        sources,
-        POINTS,
-        STATE0,
-        PERIOD,
-        daily_hospitalization_rates,
-        colors,
-        AGE_GROUP_NAMES,
-        AGE_GROUPS,
-        NAG=NAG,
-        n_samples=sample_size,
-        save_data=True,
-    )
-    subfigs[0].supylabel(
-        "Monthly incidence\n(per 100,000)", fontsize=8, x=0.03, va="center", ha="center"
-    )
-    for ax in axes_B[6, :]:
-        ax.set_xticklabels([])
+    # axes_A = subfigs[0].subplots(2, 3, sharex=True)
+    # axes_B = subfigs[1].subplots(7, 6, sharex=False, sharey=False)
+    # axes_C = subfigs[2].subplots(1, 6, sharex=False, sharey=False)
+    # plot_figure2_panels(
+    #     axes_A,
+    #     axes_B,
+    #     axes_C,
+    #     sources,
+    #     POINTS,
+    #     STATE0,
+    #     PERIOD,
+    #     daily_hospitalization_rates,
+    #     colors,
+    #     AGE_GROUP_NAMES,
+    #     AGE_GROUPS,
+    #     NAG=NAG,
+    #     n_samples=sample_size,
+    #     save_data=True,
+    # )
+    # subfigs[0].supylabel(
+    #     "Monthly incidence\n(per 100,000)", fontsize=8, x=0.03, va="center", ha="center"
+    # )
+    # for ax in axes_B[6, :]:
+    #     ax.set_xticklabels([])
 
-    for ax in axes_C:
-        ax.set_xticks(
-            pd.to_datetime(
-                [
-                    "2016-01-01",
-                    "2017-01-01",
-                    "2018-01-01",
-                    "2019-01-01",
-                    "2020-01-01",
-                    "2021-01-01",
-                    "2022-01-01",
-                    "2023-01-01",
-                    "2024-01-01",
-                    "2025-01-01",
-                ]
-            )
-        )
-        ax.set_xticklabels(
-            ["", "2017", "", "2019", "", "2021", "", "2023", "", "2025"], fontsize=6
-        )
-        ax.tick_params(axis="y", labelsize=6)
-        ax.set_ylim(0.5, 1.5)
-        ax.set_yticks([0.5, 1.0, 1.5])
-        for label in ax.get_xticklabels():
-            label.set_rotation(45)
-            label.set_horizontalalignment("right")
-            label.set_transform(
-                label.get_transform()
-                + mtransforms.ScaledTranslation(5 / 72.0, 3 / 72.0, fig.dpi_scale_trans)
-            )
-    axes_C[0].set_ylabel("Relative\nsusceptibility", fontsize=6)
-    legend_handles = [
-        Patch(facecolor=color, label=name)
-        for name, color in zip(nice_age_group_names, hsv_colors)
-    ]
-    subfigs[3].legend(
-        handles=legend_handles,
-        loc="center",
-        ncol=len(nice_age_group_names),
-        fontsize=6,
-        frameon=False,
-        handletextpad=0.4,
-        columnspacing=1.2,
-    )
-    # label panels A, B, C
-    axes_A[0, 0].text(
-        -0.35,
-        1.15,
-        "A",
-        transform=axes_A[0, 0].transAxes,
-        fontsize=16,
-        fontweight="bold",
-    )
-    axes_B[0, 0].text(
-        -0.7,
-        1.15,
-        "B",
-        transform=axes_B[0, 0].transAxes,
-        fontsize=16,
-        fontweight="bold",
-    )
-    axes_C[0].text(
-        -0.7, 1.15, "C", transform=axes_C[0].transAxes, fontsize=16, fontweight="bold"
-    )
+    # for ax in axes_C:
+    #     ax.set_xticks(
+    #         pd.to_datetime(
+    #             [
+    #                 "2016-01-01",
+    #                 "2017-01-01",
+    #                 "2018-01-01",
+    #                 "2019-01-01",
+    #                 "2020-01-01",
+    #                 "2021-01-01",
+    #                 "2022-01-01",
+    #                 "2023-01-01",
+    #                 "2024-01-01",
+    #                 "2025-01-01",
+    #             ]
+    #         )
+    #     )
+    #     ax.set_xticklabels(
+    #         ["", "2017", "", "2019", "", "2021", "", "2023", "", "2025"], fontsize=6
+    #     )
+    #     ax.tick_params(axis="y", labelsize=6)
+    #     ax.set_ylim(0.5, 1.5)
+    #     ax.set_yticks([0.5, 1.0, 1.5])
+    #     for label in ax.get_xticklabels():
+    #         label.set_rotation(45)
+    #         label.set_horizontalalignment("right")
+    #         label.set_transform(
+    #             label.get_transform()
+    #             + mtransforms.ScaledTranslation(5 / 72.0, 3 / 72.0, fig.dpi_scale_trans)
+    #         )
+    # axes_C[0].set_ylabel("Relative\nsusceptibility", fontsize=6)
+    # legend_handles = [
+    #     Patch(facecolor=color, label=name)
+    #     for name, color in zip(nice_age_group_names, hsv_colors)
+    # ]
+    # subfigs[3].legend(
+    #     handles=legend_handles,
+    #     loc="center",
+    #     ncol=len(nice_age_group_names),
+    #     fontsize=6,
+    #     frameon=False,
+    #     handletextpad=0.4,
+    #     columnspacing=1.2,
+    # )
+    # # label panels A, B, C
+    # axes_A[0, 0].text(
+    #     -0.35,
+    #     1.15,
+    #     "A",
+    #     transform=axes_A[0, 0].transAxes,
+    #     fontsize=16,
+    #     fontweight="bold",
+    # )
+    # axes_B[0, 0].text(
+    #     -0.7,
+    #     1.15,
+    #     "B",
+    #     transform=axes_B[0, 0].transAxes,
+    #     fontsize=16,
+    #     fontweight="bold",
+    # )
+    # axes_C[0].text(
+    #     -0.7, 1.15, "C", transform=axes_C[0].transAxes, fontsize=16, fontweight="bold"
+    # )
 
-    plt.savefig("Figures/Figure2.pdf", dpi=500, bbox_inches="tight")
-    plt.close()
+    # plt.savefig("Figures/Figure2.pdf", dpi=500, bbox_inches="tight")
+    # plt.close()
 
     # # ==========================================
     # # Figure 3: WAIFW and age susceptibility

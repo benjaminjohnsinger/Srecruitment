@@ -47,9 +47,12 @@ prune = 100
 improved_covid_exclusion = false
 immunity_constraints = true
 betat = false
+deduplicate = true
+exclude_duplicates = false
 lhs = false
 mistry_population = false
 beta_binomial_overdispersion = false
+vaccine_lookup_correction = false
 
 [[plotting.sources]]
 pathogen = "RSV"
