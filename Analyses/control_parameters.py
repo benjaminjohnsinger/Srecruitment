@@ -38,7 +38,7 @@ class ControlParameters:
     max_age_proportion: float = 0.028
     fixed_age_index: int | None = None
     flex_age_proportion: float | None = None
-    immunity_constraints: bool = False
+    immunity_constraints: bool = True
 
     def __post_init__(self):
         if self.omicron_dip and (self.omicron_dip_floor is None):
