@@ -39,7 +39,7 @@ control_args=(
     --immunity_constraints True
     --import_multiplier 1e-9
     --opt_size 200
-    --opt_rate1 4000
+    --opt_rate1 1000
     --opt_rate2 0.7
 )
 
