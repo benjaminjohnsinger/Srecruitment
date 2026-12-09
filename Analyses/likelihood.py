@@ -67,6 +67,46 @@ def run_simulation(
     return solution
 
 
+def maximum_test_count(data):
+    """Validate binomial counts and return a static loop bound for JAX."""
+    if isinstance(data, jax.core.Tracer):
+        raise ValueError("Pass max_tests when test counts are traced by JAX")
+    counts = np.asarray(data)
+    if counts.ndim < 1 or counts.shape[-1] != 2:
+        raise ValueError(
+            "Test counts must have total and positive counts on the last axis"
+        )
+    tests, positives = counts[..., 0], counts[..., 1]
+    if (
+        not np.all(np.isfinite(counts))
+        or np.any(counts != np.floor(counts))
+        or np.any(positives < 0)
+        or np.any(tests < positives)
+    ):
+        raise ValueError(
+            "Test counts must be non-negative integers with positives <= total"
+        )
+    return int(np.max(tests, initial=0))
+
+
+def beta_binomial_logpmf(positives, tests, p, overdispersion, max_tests):
+    """Beta-binomial log-PMF; max_tests is a static upper bound on tests."""
+    logp = jsp.stats.binom.logpmf(positives, tests, p)
+    ratio = overdispersion / (1 - overdispersion)
+
+    # Factor out the binomial PMF before summing the beta-function ratios.
+    def add_term(i, value):
+        scaled_i = i * ratio
+        return (
+            value
+            + jnp.where(i < positives, jnp.log1p(scaled_i / p), 0)
+            + jnp.where(i < tests - positives, jnp.log1p(scaled_i / (1 - p)), 0)
+            - jnp.where(i < tests, jnp.log1p(scaled_i), 0)
+        )
+
+    return jax.lax.fori_loop(1, max_tests, add_term, logp)
+
+
 ## POINTS must start  (at least) len(p_time_to_obs) days before the first observation to avoid issues from jnp.roll behaviour
 def SIS_likelihood(
     data,
@@ -86,7 +126,9 @@ def SIS_likelihood(
     AGE_GROUPS=None,
     max_month=None,
     overdispersion=0,
+    max_tests=None,
 ):
+    """Evaluate the likelihood; traced beta-binomial data require max_tests."""
     # run simulation
     if solution is None:
         t1 = int(POINTS[-1])
@@ -138,6 +180,10 @@ def SIS_likelihood(
         # calculate Poisson likelihood of observed incidence given expected incidence
         likelihood = jsp.stats.poisson.logpmf(masked_incidence, masked_expected_obs)
     else:
+        if max_tests is None and not (
+            isinstance(overdispersion, (int, float)) and overdispersion == 0
+        ):
+            max_tests = maximum_test_count(data)
         if obs_age is not None:
             # trajectory is total proportion infected over time
             infectious = jnp.sum(
@@ -176,42 +222,18 @@ def SIS_likelihood(
             .set(expected_positivity[mask[1] :])
         )
 
-        def binom_likelihood():
-            # calculate binomial likelihood of observed positives given expected proportion positive and total tests
-            return jsp.stats.binom.logpmf(
+        if max_tests is None:
+            likelihood = jsp.stats.binom.logpmf(
                 masked_tests[..., 1], masked_tests[..., 0], masked_expected_positivity
             )
-
-        overdispersion = jnp.asarray(overdispersion, dtype=float)
-
-        def betabinom_likelihood():
-            # calculate beta-binomial likelihood of observed positives given expected proportion positive and total tests
-            # lax.cond traces this branch even when overdispersion == 0, so avoid dividing by zero.
-            safe_overdispersion = jnp.where(overdispersion == 0, 0.5, overdispersion)
-            alpha = masked_expected_positivity * (1 / safe_overdispersion - 1)
-            beta = (1 - masked_expected_positivity) * (1 / safe_overdispersion - 1)
-            positives = masked_tests[..., 1]
-            tests = masked_tests[..., 0]
-            log_binomial_coefficient = (
-                jsp.special.gammaln(tests + 1)
-                - jsp.special.gammaln(positives + 1)
-                - jsp.special.gammaln(tests - positives + 1)
+        else:
+            likelihood = beta_binomial_logpmf(
+                masked_tests[..., 1],
+                masked_tests[..., 0],
+                masked_expected_positivity,
+                jnp.asarray(overdispersion, dtype=float),
+                max_tests,
             )
-            log_beta_ratio = (
-                jsp.special.gammaln(positives + alpha)
-                + jsp.special.gammaln(tests - positives + beta)
-                - jsp.special.gammaln(tests + alpha + beta)
-                - jsp.special.gammaln(alpha)
-                - jsp.special.gammaln(beta)
-                + jsp.special.gammaln(alpha + beta)
-            )
-            return log_binomial_coefficient + log_beta_ratio
-
-        likelihood = jax.lax.cond(
-            overdispersion == 0,
-            binom_likelihood,
-            betabinom_likelihood,
-        )
     if return_sum:
         return jnp.sum(likelihood)
     else:

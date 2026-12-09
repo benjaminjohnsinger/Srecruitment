@@ -26,7 +26,12 @@ from control_parameters import (
     add_control_arguments,
     controls_from_args,
 )
-from likelihood import SIS_likelihood, peaks_and_times_likelihood, run_simulation
+from likelihood import (
+    SIS_likelihood,
+    maximum_test_count,
+    peaks_and_times_likelihood,
+    run_simulation,
+)
 from Parameters.times_and_contacts import *
 from plotting import calculate_observations_per_season, get_season_start
 from utils import *
@@ -245,6 +250,7 @@ def get_likelihood(
     start_idx = int(date_to_t(start_date) + 90 - date_to_t("2015-10-01"))
     end_idx = int(date_to_t(end_date) - date_to_t("2015-10-01"))
     data = data_full[start_idx:end_idx]
+    max_tests = maximum_test_count(data) if "bb" in option1 else None
 
     if "incidence_data" not in option1 and "peaks_and_times" not in option1:
         daily_hospitalization_rates_pd = pd.read_csv(
@@ -511,6 +517,7 @@ def get_likelihood(
                 AGE_GROUPS=AGE_GROUPS,
                 max_month=max_month,
                 overdispersion=rho_scale * x[-1],
+                max_tests=max_tests,
             )
             if normalize:
                 lh = lh / N  # normalize by number of data points
