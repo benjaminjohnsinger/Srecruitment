@@ -14,6 +14,7 @@ import pickle
 import re
 import sys
 import time
+import warnings
 from multiprocessing import Pool
 
 import emcee
@@ -457,6 +458,30 @@ def run_emcee(
     return sampler
 
 
+def _trace_autocorrelation(samples):
+    estimates = []
+    for label, segment in (
+        ("full chain", samples),
+        ("latter half", samples[len(samples) // 2 :]),
+    ):
+        if len(segment) < 2:
+            tau = np.full(samples.shape[-1], np.nan)
+        else:
+            with np.errstate(invalid="ignore", divide="ignore"):
+                tau = emcee.autocorr.integrated_time(segment, tol=0)
+        valid = np.isfinite(tau) & (tau > 0)
+        if not np.all(valid):
+            warnings.warn(
+                f"Autocorrelation estimate unavailable for some parameters ({label}).",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+        ratio = np.max(np.where(valid, tau, np.inf)) / len(segment)
+        estimates.append((ratio, tau, len(segment), label))
+    _, tau, n_steps, label = max(estimates, key=lambda estimate: estimate[0])
+    return tau, n_steps, label
+
+
 def plot_traces(
     mcmc_samples,
     param_names,
@@ -468,7 +493,26 @@ def plot_traces(
     separate_walkers=True,
     output_path=None,
     title=None,
+    show_autocorrelation=False,
 ):
+    if param_names[0] == "BETA_TRANSFORMED":
+        mcmc_samples = np.asarray(_inverse_transform_first_param(mcmc_samples))
+        param_names = ["BETA"] + list(param_names[1:])
+    if show_autocorrelation:
+        tau, n_steps, segment = _trace_autocorrelation(mcmc_samples)
+        param_names = [
+            (
+                f"{name} (tau={value:.1f} {'<=' if value <= n_steps / 50 else '>'} N/50)"
+                if np.isfinite(value) and value > 0
+                else f"{name} (tau=N/A)"
+            )
+            for name, value in zip(param_names, tau)
+        ]
+        diagnostic_title = (
+            f"N/50 = {n_steps / 50:.1f} "
+            f"(N={n_steps} retained steps; {segment})"
+        )
+        title = f"{title}\n{diagnostic_title}" if title else diagnostic_title
     _, n_walkers, n_params = mcmc_samples.shape
     n_rows = max(4, (n_params + 3) // 4)
     # make directory Figures/mcmc_traces_{pathogen}_{lockdown}_{option1}_{option2}_{seed}
@@ -482,6 +526,8 @@ def plot_traces(
             for i in range(n_params):
                 ax[i // 4, i % 4].plot(mcmc_samples[:, j, i], color="k")
                 ax[i // 4, i % 4].set_title(param_names[i])
+            if title is not None:
+                fig.suptitle(title)
             plt.tight_layout()
             plt.savefig(
                 f"Figures/mcmc_traces_DESnooker_{pathogen}_{lockdown}_{option1}_{option2}_{seed}/walker_{j}.png",
@@ -702,7 +748,8 @@ def run_burn_in_for_pathogen(
     """Ramp one newly enabled feature, then return the final stage.
 
     Intermediate samples are not saved, but each stage can be plotted to
-    trace_dir. An interrupted ramp restarts from the source calibration.
+    trace_dir. A single stage is saved as trace_dir + ".png" instead.
+    An interrupted ramp restarts from the source calibration.
     """
     if "bb" in option1 and "ximm" in option1:
         raise ValueError(
@@ -733,14 +780,17 @@ def run_burn_in_for_pathogen(
     if trace_dir is not None:
         if param_names is None:
             raise ValueError("Parameter names are required for burn-in trace plots.")
-        os.makedirs(trace_dir, exist_ok=True)
-        for filename in os.listdir(trace_dir):
-            if (
-                filename.startswith("stage_")
-                and f"_{scale_name}_" in filename
-                and filename.endswith(".png")
-            ):
-                os.remove(os.path.join(trace_dir, filename))
+        if len(burn_in_schedule) == 1:
+            os.makedirs(os.path.dirname(trace_dir) or ".", exist_ok=True)
+        else:
+            os.makedirs(trace_dir, exist_ok=True)
+            for filename in os.listdir(trace_dir):
+                if (
+                    filename.startswith("stage_")
+                    and f"_{scale_name}_" in filename
+                    and filename.endswith(".png")
+                ):
+                    os.remove(os.path.join(trace_dir, filename))
 
     history_samples = None
     for stage, (scale, steps) in enumerate(burn_in_schedule, start=1):
@@ -797,8 +847,12 @@ def run_burn_in_for_pathogen(
                 option2,
                 seed,
                 separate_walkers=False,
-                output_path=os.path.join(
-                    trace_dir, f"stage_{stage:02d}_{scale_name}_{scale:g}.png"
+                output_path=(
+                    trace_dir + ".png"
+                    if len(burn_in_schedule) == 1
+                    else os.path.join(
+                        trace_dir, f"stage_{stage:02d}_{scale_name}_{scale:g}.png"
+                    )
                 ),
                 title=f"{pathogen} burn-in stage {stage}/{len(burn_in_schedule)}: {scale_name}={scale:g}",
             )
@@ -922,6 +976,12 @@ if __name__ == "__main__":
         default=261206,
         help="Main seed for random number generation (default: 261206).",
     )
+    parser.add_argument(
+        "--burn-in-length",
+        type=int,
+        default=1000,
+        help="Length of the burn-in period for MCMC (default: 1000).",
+    )
     args = parser.parse_args()
     try:
         controls = controls_from_args(args)
@@ -983,7 +1043,7 @@ if __name__ == "__main__":
     )
     if start_from_evosax:
         ramp_label += "_evosax"
-        burn_in_schedule = [(1.0, sum(steps for _, steps in burn_in_schedule))]
+        burn_in_schedule = [(1.0, args.burn_in_length)]
     if lhs_init:
         # No ramp is run, and outputs must not mix with burn-in-initialized chains.
         ramp_label = "_mtyscale" if "mty" in option1 else ""
@@ -1074,7 +1134,7 @@ if __name__ == "__main__":
             if TRANSFORM_FIRST_PARAM
             else param_names
         )
-        burnin_trace_dir = f"Figures/mcmc_burnin_traces_DESnooker_{prefix}{pathogen}_{lockdown}_{option1}_{option2}_{seed}{run_label}"
+        burnin_trace_dir = f"Figures/mcmc_burnin_traces_DESnooker_{prefix}{pathogen}_{lockdown}_{option1}_{option2}_{seed}{run_label}{ramp_label}"
         burnin_sampler = run_burn_in_for_pathogen(
             key,
             pathogen,
@@ -1102,12 +1162,6 @@ if __name__ == "__main__":
             burnin_sample_path, samples.reshape(-1, samples.shape[-1]), delimiter=","
         )
         np.savetxt(burnin_log_prob_path, log_prob, delimiter=",")
-        param_names, _ = parameters_names_bounds(
-            pathogen, lockdown, option1, option2, NAG=NAG
-        )
-        if TRANSFORM_FIRST_PARAM:
-            param_names = ["BETA_TRANSFORMED"] + param_names[1:]
-        plot_traces(samples, param_names, pathogen, lockdown, option1, option2, seed)
 
     n_samples = 1000000
     chunk_size = 10000
@@ -1321,6 +1375,7 @@ if __name__ == "__main__":
                 state["option2"],
                 state["seed"],
                 separate_walkers=False,
+                show_autocorrelation=True,
                 output_path=(
                     f"Figures/mcmc_traces_DESnooker_{pathogen}_{lockdown}_{option1}_{state['option2']}_{state['seed']}{lhs_label}all_walkers.png"
                     if lhs_init
