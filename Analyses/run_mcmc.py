@@ -391,8 +391,8 @@ def run_emcee(
     else:
         current_gamma = default_gamma
 
-    de_move = emcee.moves.DEMove(gamma0=current_gamma, sigma=1e-5)
-    gamma1_move = emcee.moves.DEMove(gamma0=1, sigma=1e-5)
+    de_move = emcee.moves.DEMove(gamma0=current_gamma, sigma=sigma)
+    gamma1_move = emcee.moves.DEMove(gamma0=1, sigma=sigma)
 
     my_moves = [
         (de_move, 0.80),
@@ -509,8 +509,7 @@ def plot_traces(
             for name, value in zip(param_names, tau)
         ]
         diagnostic_title = (
-            f"N/50 = {n_steps / 50:.1f} "
-            f"(N={n_steps} retained steps; {segment})"
+            f"N/50 = {n_steps / 50:.1f} (N={n_steps} retained steps; {segment})"
         )
         title = f"{title}\n{diagnostic_title}" if title else diagnostic_title
     _, n_walkers, n_params = mcmc_samples.shape
@@ -863,6 +862,21 @@ def run_burn_in_for_pathogen(
     return sampler
 
 
+def _maximum_likelihood_sample(samples, log_prob, transform_first_param=False):
+    log_likelihood = np.asarray(log_prob)
+    if transform_first_param:
+        log_likelihood = log_likelihood - np.asarray(
+            _first_param_transformed_log_jacobian(samples)
+        )
+    valid = np.isfinite(log_likelihood) & np.all(np.isfinite(samples), axis=-1)
+    if not np.any(valid):
+        raise ValueError("The chain contains no finite likelihood samples.")
+    best_idx = np.unravel_index(
+        np.argmax(np.where(valid, log_likelihood, -np.inf)), log_likelihood.shape
+    )
+    return samples[best_idx]
+
+
 def load_refined_chain_or_burnin(
     burnin_sample_path,
     burnin_log_prob_path,
@@ -871,25 +885,32 @@ def load_refined_chain_or_burnin(
     n_walkers,
     chunk_size,
     thinning_factor,
+    *,
+    reinitialize=False,
+    transform_first_param=False,
 ):
-    burnin_samples = np.genfromtxt(burnin_sample_path, delimiter=",")
-    burnin_samples = np.atleast_2d(burnin_samples)
-    burnin_samples = burnin_samples.reshape(-1, n_walkers, burnin_samples.shape[-1])
-    burnin_log_prob = np.genfromtxt(burnin_log_prob_path, delimiter=",")
-    burnin_log_prob = np.atleast_2d(burnin_log_prob).reshape(-1, n_walkers)
-
     saved_samples, saved_log_prob = _load_saved_chain(
         refined_sample_path, refined_log_prob_path, n_walkers
     )
     if saved_samples is None:
-        best_sample = burnin_samples[
-            np.unravel_index(np.argmax(burnin_log_prob), burnin_log_prob.shape)
-        ]
+        if reinitialize:
+            raise FileNotFoundError(
+                "--re-initialize requires existing non-empty refined sample and "
+                f"log-probability files: {refined_sample_path}, {refined_log_prob_path}"
+            )
+        burnin_samples = np.genfromtxt(burnin_sample_path, delimiter=",")
+        burnin_samples = np.atleast_2d(burnin_samples)
+        burnin_samples = burnin_samples.reshape(-1, n_walkers, burnin_samples.shape[-1])
+        burnin_log_prob = np.genfromtxt(burnin_log_prob_path, delimiter=",")
+        burnin_log_prob = np.atleast_2d(burnin_log_prob).reshape(-1, n_walkers)
+        best_sample = _maximum_likelihood_sample(
+            burnin_samples, burnin_log_prob, transform_first_param
+        )
         return burnin_samples, burnin_log_prob, best_sample, 0
 
-    best_sample = saved_samples[
-        np.unravel_index(np.argmax(saved_log_prob), saved_log_prob.shape)
-    ]
+    best_sample = _maximum_likelihood_sample(
+        saved_samples, saved_log_prob, transform_first_param
+    )
     thinned_size = chunk_size // thinning_factor
     completed_chunks = saved_samples.shape[0] // thinned_size
     return saved_samples, saved_log_prob, best_sample, completed_chunks
@@ -975,6 +996,12 @@ if __name__ == "__main__":
         type=int,
         default=261206,
         help="Main seed for random number generation (default: 261206).",
+    )
+    parser.add_argument(
+        "--re-initialize",
+        action="store_true",
+        help="Reposition walkers around the maximum-likelihood point in the existing "
+        "refined chain, preserving its samples and continuing the chunk count.",
     )
     parser.add_argument(
         "--burn-in-length",
@@ -1074,7 +1101,7 @@ if __name__ == "__main__":
 
     os.makedirs("Outputs", exist_ok=True)
     for pathogen, option2, seed in zip(pathogens, option2s, seeds):
-        if lhs_init:
+        if lhs_init or args.re_initialize:
             break
         key = jax.random.PRNGKey(main_seed)
         burnin_sample_path = (
@@ -1190,7 +1217,7 @@ if __name__ == "__main__":
             f"{option1}_{option2}_{seed}{run_label}{ramp_label}_refined.csv"
         )
 
-        if lhs_init:
+        if lhs_init and not args.re_initialize:
             current_samples, current_log_prob = _load_saved_chain(
                 refined_sample_path, refined_log_prob_path, n_walkers
             )
@@ -1227,10 +1254,18 @@ if __name__ == "__main__":
                     n_walkers,
                     chunk_size,
                     thinning_factor,
+                    reinitialize=args.re_initialize,
+                    transform_first_param=TRANSFORM_FIRST_PARAM,
                 )
             )
 
-        if completed_chunks == 0 and lhs_init:
+        if args.re_initialize:
+            print(
+                f"Re-initializing {pathogen} around the maximum-likelihood "
+                "sample from the existing refined chain.",
+                flush=True,
+            )
+        elif completed_chunks == 0 and lhs_init:
             print(f"Starting refined chain from Latin hypercube sample for {pathogen}.")
         elif completed_chunks == 0:
             print(f"Starting refined chain from burn-in for {pathogen}.")
@@ -1251,6 +1286,7 @@ if __name__ == "__main__":
             "current_log_prob": current_log_prob,
             "completed_chunks": completed_chunks,
             "best_sample": best_sample,
+            "reinitialize": args.re_initialize,
         }
         pools[pathogen] = Pool(
             processes=n_walkers,
@@ -1274,8 +1310,12 @@ if __name__ == "__main__":
             if chunk_n < state["completed_chunks"]:
                 continue
 
-            initial_pos = state["current_samples"][-1]
-            history_samples = state["current_samples"]
+            if (chunk_n == 0 and not lhs_init) or state["reinitialize"]:
+                initial_pos = None
+                history_samples = None
+            else:
+                initial_pos = state["current_samples"][-1]
+                history_samples = state["current_samples"]
 
             psampler = run_emcee(
                 state["key"],
@@ -1298,6 +1338,7 @@ if __name__ == "__main__":
                 startx_in_sampling_space=True,
                 progress_interval=progress_interval,
             )
+            state["reinitialize"] = False
 
             acceptance_fraction = np.mean(psampler.acceptance_fraction)
             print(
@@ -1310,7 +1351,7 @@ if __name__ == "__main__":
             new_samples = new_samples[thinning_factor - 1 :: thinning_factor]
             new_log_prob = new_log_prob[thinning_factor - 1 :: thinning_factor]
 
-            if chunk_n == 0:
+            if chunk_n == 0 and not args.re_initialize:
                 state["current_samples"] = new_samples
                 state["current_log_prob"] = new_log_prob
             else:
