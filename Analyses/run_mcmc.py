@@ -798,7 +798,7 @@ def run_burn_in_for_pathogen(
             flush=True,
         )
         with Pool(
-            processes=n_walkers,
+            processes=(n_walkers + 1) // 2,
             initializer=_init_worker,
             initargs=(
                 pathogen,
@@ -1289,7 +1289,7 @@ if __name__ == "__main__":
             "reinitialize": args.re_initialize,
         }
         pools[pathogen] = Pool(
-            processes=n_walkers,
+            processes=(n_walkers + 1) // 2,
             initializer=_init_worker,
             initargs=(
                 pathogen,
