@@ -18,8 +18,8 @@ source ~/Srecruitment/jax_env/bin/activate
 
 pathogens=("RSV" "Metapneumovirus" "Parainfluenza3" "Adenovirus" "InfluenzaA" "InfluenzaB" \
            "Metapneumovirus" "Metapneumovirus" "Metapneumovirus" "Metapneumovirus")
-seeds=(261207 261207 261207 261207 261207 261207 \
-       260622 260622 260622 260622)
+seeds=(261209 261209 261209 261209 261209 261209 \
+       261209 261209 261209 261209)
 maxage=(0.028 0.006 0.004 0.003 0.035 0.035 \
         0.007 0.005 0.008 0.004)
 fixage=("None" 0 "None" "None" "None" "None" \
@@ -39,7 +39,7 @@ control_args=(
     --immunity_constraints True
     --import_multiplier 1e-9
     --opt_size 200
-    --opt_rate1 2000
+    --opt_rate1 4000
     --opt_rate2 0.7
 )
 
