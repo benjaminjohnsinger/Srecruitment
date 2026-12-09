@@ -989,9 +989,20 @@ if __name__ == "__main__":
         ramp_label = "_mtyscale" if "mty" in option1 else ""
         run_label += lhs_label
 
-    if "mty" in option1:
-        for option2 in option2s:
-            _mcmc_demographics(option1, option2, NAG, CENSUS_AGE_POP, 1.0)
+    for pathogen, option2 in zip(pathogens, option2s):
+        print(f"Checking likelihood input data for {pathogen}...", flush=True)
+        try:
+            get_emcee_model(
+                pathogen,
+                lockdown,
+                option1,
+                option2,
+                NAG=NAG,
+                transform_first_param=TRANSFORM_FIRST_PARAM,
+            )
+        except (OSError, ValueError) as exc:
+            parser.error(f"Likelihood data preflight failed for {pathogen}: {exc}")
+        print(f"Likelihood data preflight passed for {pathogen}.", flush=True)
 
     # Red-blue moves require at least twice as many walkers as parameters.
     n_params = max(
