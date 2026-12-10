@@ -155,8 +155,8 @@ def _initial_positions_around_fit(
     )
     positions = jnp.clip(
         fit[jnp.newaxis, :] + perturbations,
-        lower_bounds + 1e-5,
-        upper_bounds - 1e-5,
+        lower_bounds,
+        upper_bounds,
     )
     return positions
 
@@ -359,7 +359,7 @@ def run_emcee(
         )
         candidates = startx[jnp.newaxis, :] + perturbations
         # ensure candidates are within bounds
-        initial_pos = jnp.clip(candidates, lower_bounds + 1e-5, upper_bounds - 1e-5)
+        initial_pos = jnp.clip(candidates, lower_bounds, upper_bounds)
     else:
         initial_pos = jnp.asarray(initial_pos)
         if initial_pos.shape != (num_walkers, len(lower_bounds)):
