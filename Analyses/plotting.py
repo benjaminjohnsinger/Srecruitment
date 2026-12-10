@@ -1,6 +1,7 @@
 ## SIR model with n susceptibility classes, for a single pathogen
 ## BJS September 2024
 
+import os
 import re
 import warnings
 from dataclasses import replace
@@ -34,6 +35,7 @@ from matplotlib.collections import LineCollection
 from matplotlib.patches import Patch
 from matplotlib.dates import date2num
 from control_parameters import ControlParameters, FitSource, FitSourceSet
+from flunet_suppression_violin import evaluate_suppression_zhao
 from utils import (
     calculate_population_size,
     calculate_R0_from_values,
@@ -904,6 +906,33 @@ short_names = {
 }
 from data_processing import calculate_proportion_positive_incidence
 
+# Days after the start of the fitted period between which KPSC data are masked.
+KPSC_MASK = (3135, 3288)
+
+
+def _mask_kpsc_incidence(incidence, mask=KPSC_MASK):
+    """Set the masked interval of a KPSC incidence frame to NaN, in place."""
+    if mask is not None and len(mask) == 2:
+        gap_start = t_to_date(date_to_t("2015-07-04") + mask[0] + 89)
+        gap_end = t_to_date(date_to_t("2015-07-04") + mask[1] + 89)
+        incidence.loc[
+            (incidence.index >= gap_start) & (incidence.index < gap_end), :
+        ] = np.nan
+
+
+def _threshold_suppression_period(total):
+    """Threshold-definition suppression period of a KPSC total incidence series."""
+    start = pd.to_datetime("2020-01-01")
+    threshold = total[total.index < start].max() / 20
+    dip_time = total[(total.index > start) & (total < threshold)].index.min()
+    dip_idx = total.index.get_loc(dip_time)
+    # Use the previous observed time point so this works for daily, weekly, or monthly aggregation.
+    last_pre_time = total.index[max(dip_idx - 1, 0)]
+    rebound_time = total[
+        (total.index > last_pre_time) & (total > threshold)
+    ].index.min()
+    return threshold, last_pre_time, rebound_time
+
 
 def kpsc_proportion_positive_incidence_plot(
     ax,
@@ -928,7 +957,7 @@ def kpsc_proportion_positive_incidence_plot(
     dedup=False,
     dpx=False,
     sac=True,
-    mask=[3135, 3288],
+    mask=KPSC_MASK,
     zorder=3,
     improved_covid_exclusion=False,
 ):
@@ -963,12 +992,7 @@ def kpsc_proportion_positive_incidence_plot(
     incidence *= factor
 
     # mask interval as NA to create a visible gap in the plot
-    if mask is not None and len(mask) == 2:
-        gap_start = t_to_date(date_to_t("2015-07-04") + mask[0] + 89)
-        gap_end = t_to_date(date_to_t("2015-07-04") + mask[1] + 89)
-        incidence.loc[
-            (incidence.index >= gap_start) & (incidence.index < gap_end), :
-        ] = np.nan
+    _mask_kpsc_incidence(incidence, mask)
 
     if AGE_GROUPS is not None:
         if select_age_group is None:
@@ -1041,20 +1065,9 @@ def kpsc_proportion_positive_incidence_plot(
         #     return
         # rebound_peak_time = peak_times.iloc[rebound_season]
         # print(rebound_peak_time)
-        threshold = (
-            incidence[incidence.index < pd.to_datetime("2020-01-01")]["Total"].max()
-            / 20
+        threshold, last_pre_time, rebound_time = _threshold_suppression_period(
+            incidence["Total"]
         )
-        dip_time = incidence[
-            (incidence.index > pd.to_datetime("2020-01-01"))
-            & (incidence["Total"] < threshold)
-        ].index.min()
-        dip_idx = incidence.index.get_loc(dip_time)
-        # Use the previous observed time point so this works for daily, weekly, or monthly aggregation.
-        last_pre_time = incidence.index[max(dip_idx - 1, 0)]
-        rebound_time = incidence[
-            (incidence.index > last_pre_time) & (incidence["Total"] > threshold)
-        ].index.min()
         time_diff = rebound_time - last_pre_time
         if aggregation[0] == "D":
             time_amount = int(time_diff.days)
@@ -2082,7 +2095,7 @@ def plot_single_pathogen_violin(
         data_clean,
         color=color,
         s=20,
-        alpha=4 / np.sqrt(len(data_clean)),
+        alpha=min(1, 4 / np.sqrt(len(data_clean))),
         edgecolors="none",
     )
 
@@ -2155,17 +2168,62 @@ def plot_single_pathogen_violin(
     return data_clean.max() * 1.05
 
 
-def suppression_violin(axes, pathogens, colors, left_annotations=None):
+def flunet_suppression_path(zhao_definition=False):
+    """Per country-pathogen results written by flunet_suppression_violin.py."""
+    suffix = "_zhao" if zhao_definition else ""
+    return f"Data/Processed/FluNet_suppression_duration_by_country_pathogen{suffix}.csv"
+
+
+KPSC_PATHOGEN_BY_FLUNET_PATHOGEN = {"Parainfluenza": "Parainfluenza3"}
+
+
+def kpsc_suppression_durations(pathogens, zhao_definition=False, controls=None):
+    """Suppression duration in whole months of each pathogen's KPSC time series.
+
+    The series are built with the data settings of ``controls`` (by default
+    ``ControlParameters()``): monthly for the threshold definition and weekly for
+    the Zhao definition, whose pre-pandemic onset must fall in 2019. Entries are
+    None where no qualifying pre-pandemic onset or rebound is observed.
+    """
+    controls = ControlParameters() if controls is None else controls
+    durations = []
+    for pathogen in pathogens:
+        incidence = calculate_proportion_positive_incidence(
+            KPSC_PATHOGEN_BY_FLUNET_PATHOGEN.get(pathogen, pathogen),
+            aggregation="W" if zhao_definition else "MS",
+            sum_age_groups=True,
+            hosp=True,
+            dedup=controls.deduplicate,
+            dpx=controls.exclude_duplicates,
+            sac=controls.school_age_children,
+            improved_covid_exclusion=controls.improved_covid_exclusion,
+        )
+        _mask_kpsc_incidence(incidence)
+        total = incidence["Total"]
+        duration = None
+        if zhao_definition:
+            period = evaluate_suppression_zhao(total, pd.Timestamp("2020-03-01"))
+            if period["status"] == "ok" and not period["is_right_censored"]:
+                duration = round(float(period["suppression_duration_months"]))
+        else:
+            _, last_pre_time, rebound_time = _threshold_suppression_period(total)
+            if pd.notna(rebound_time):
+                duration = int(np.floor((rebound_time - last_pre_time).days / 30.44))
+        durations.append(duration)
+    return durations
+
+
+def suppression_violin(
+    axes, pathogens, colors, left_annotations=None, zhao_definition=False
+):
     """Plot violin plots for multiple pathogens in a grid."""
-    suppression_data = pd.read_csv(
-        "Data/Processed/FluNet_suppression_duration_by_country_pathogen.csv"
-    )
+    suppression_data = pd.read_csv(flunet_suppression_path(zhao_definition))
     nice_names = {"InfluenzaA": "Influenza A", "InfluenzaB": "Influenza B"}
     xmax = 0
     for i, pathogen in enumerate(pathogens):
         pathogen_data = suppression_data[
             (suppression_data["pathogen"] == pathogen)
-            & (suppression_data["dq_pass"] == True)
+            & (suppression_data["status"] == "ok")
         ]["suppression_duration_months"]
         # pathogen_name = nice_names.get(pathogen, pathogen)
         left_annotation = None if left_annotations is None else left_annotations[i]
@@ -2275,11 +2333,9 @@ def test_concordance_with_nans(data, n_permutations=5000, seed=260728):
 
 
 def plot_suppression_rank_heatmap(
-    ax, pathogens, hemisphere="All", tropical="All", pvals=False
+    ax, pathogens, hemisphere="All", tropical="All", pvals=False, zhao_definition=False
 ):
-    suppression_data = pd.read_csv(
-        "Data/Processed/FluNet_suppression_duration_by_country_pathogen.csv"
-    )
+    suppression_data = pd.read_csv(flunet_suppression_path(zhao_definition))
     if hemisphere != "All":
         country_hemisphere = pd.read_csv(
             "Data/Processed/CountryHemisphere.csv", sep=";"
@@ -2298,8 +2354,7 @@ def plot_suppression_rank_heatmap(
         suppression_data = suppression_data[
             suppression_data["country"].isin(tropical_countries)
         ]
-    # filter to dq_pass == True
-    suppression_data = suppression_data[suppression_data["dq_pass"] == True]
+    suppression_data = suppression_data[suppression_data["status"] == "ok"].copy()
     # for each country, find the rank of each pathogen by suppression_duration_months
     suppression_data["rank"] = suppression_data.groupby("country")[
         "suppression_duration_months"
@@ -2415,6 +2470,8 @@ short_reasons = {
     "insufficient_pre2020_baseline": "insufficient_baseline",
     "no_excess_gap_vs_pre2020_country_level": "no_excess_gap",
     "no_dip_after_anchor": "no_suppression",
+    "no_epidemic_onset_before_anchor": "no_prior_onset",
+    "no_epidemic_onset_in_2019": "no_2019_onset",
 }
 short_country_names = {
     "occupied_Palestinian_territory_including_east_Jerusalem": "Palestine",
@@ -2436,14 +2493,20 @@ short_country_names = {
 }
 
 
-def plot_FluNet(ax, pathogen, country, color="k", linewidth=1, flag_exclusions=False):
+def plot_FluNet(
+    ax,
+    pathogen,
+    country,
+    color="k",
+    linewidth=1,
+    flag_exclusions=False,
+    zhao_definition=False,
+):
     data = pd.read_csv(
         f"Data/Processed/FluNetTimeseries/{country}__{pathogen}.csv",
         parse_dates=["month_start"],
     )
-    suppression_data = pd.read_csv(
-        "Data/Processed/FluNet_suppression_duration_by_country_pathogen.csv"
-    )
+    suppression_data = pd.read_csv(flunet_suppression_path(zhao_definition))
 
     def sanitize_filename_token(value: str) -> str:
         token = re.sub(r"[^A-Za-z0-9._-]+", "_", value.strip())
@@ -2512,6 +2575,38 @@ def plot_FluNet(ax, pathogen, country, color="k", linewidth=1, flag_exclusions=F
 
     # Add suppression period indicator
     pre_2020_data = data[data["month_start"] < pd.to_datetime("2020-03-01")]
+    if zhao_definition:
+        # Onsets are defined on weekly counts, so take the period from the results file.
+        included = suppression_data[
+            (suppression_data["pathogen"] == pathogen)
+            & (suppression_data["country"] == country)
+            & (suppression_data["status"] == "ok")
+        ]
+        if len(included) > 0 and len(data) > 0:
+            row = included.iloc[0]
+            is_censored = pd.isna(row["rebound_time"])
+            supp_end = pd.to_datetime(
+                row["series_end" if is_censored else "rebound_time"]
+            )
+            # Keep the indicator within the plotted months.
+            supp_start = max(
+                pd.to_datetime(row["last_pre_time"]), data["month_start"].min()
+            )
+            supp_end = min(supp_end, data["month_start"].max())
+            y_pos = pre_2020_data["count"].max() / 20 if len(pre_2020_data) > 0 else 0
+            ax.plot(
+                [supp_start, supp_end], [y_pos, y_pos], color="red", linewidth=linewidth
+            )
+            ax.annotate(
+                f"{row['suppression_duration_months']:.0f}{'+' if is_censored else ''}",
+                xy=(supp_start + (supp_end - supp_start) / 2, y_pos),
+                xytext=(0, 2),
+                textcoords="offset points",
+                ha="center",
+                va="bottom",
+                color="red",
+            )
+        return
     if (
         len(pre_2020_data) > 0
         and not (
@@ -2555,11 +2650,17 @@ def plot_FluNet(ax, pathogen, country, color="k", linewidth=1, flag_exclusions=F
             )
 
 
-def plot_FluNet_chunk(axes, countries_chunk, flunet_pathogens):
+def plot_FluNet_chunk(axes, countries_chunk, flunet_pathogens, zhao_definition=False):
     fig = axes.flat[0].figure
     for ci, country in enumerate(countries_chunk):
         for pi, pathogen in enumerate(flunet_pathogens):
-            plot_FluNet(axes[ci, pi], pathogen, country, flag_exclusions=True)
+            plot_FluNet(
+                axes[ci, pi],
+                pathogen,
+                country,
+                flag_exclusions=True,
+                zhao_definition=zhao_definition,
+            )
             axes[ci, pi].set_yticklabels([])
             axes[ci, pi].set_xticklabels([])
             # Remove all spines except bottom
@@ -2627,6 +2728,40 @@ def plot_FluNet_chunk(axes, countries_chunk, flunet_pathogens):
                 ax2.spines["top"].set_visible(False)
                 ax2.yaxis.set_label_position("left")
                 ax2.yaxis.tick_left()
+
+
+def save_FluNet_timeseries_figures(
+    flunet_pathogens, zhao_definition=False, countries_per_figure=15
+):
+    """Save the FluNet time series of every country to Figures/FluNetTimeseries[_zhao]/."""
+    suffix = "_zhao" if zhao_definition else ""
+    output_dir = f"Figures/FluNetTimeseries{suffix}"
+    os.makedirs(output_dir, exist_ok=True)
+    countries = sorted(
+        {
+            filename.split("__")[0]
+            for filename in os.listdir("Data/Processed/FluNetTimeseries")
+            if filename.endswith(".csv")
+        }
+    )
+    for i in range(0, len(countries), countries_per_figure):
+        countries_chunk = countries[i : i + countries_per_figure]
+        with plt.rc_context({"font.size": 8}):
+            fig, axes = plt.subplots(
+                len(countries_chunk),
+                len(flunet_pathogens),
+                figsize=(6.5, 9),
+                squeeze=False,
+            )
+            plot_FluNet_chunk(
+                axes, countries_chunk, flunet_pathogens, zhao_definition=zhao_definition
+            )
+            fig.tight_layout()
+            fig.savefig(
+                f"{output_dir}/FluNetTimeseries_{countries_chunk[0]}_to_{countries_chunk[-1]}{suffix}.png",
+                dpi=300,
+            )
+        plt.close(fig)
 
 
 def plot_toy_model(ax, colors, flulike=False):
@@ -2698,7 +2833,7 @@ def plot_toy_model(ax, colors, flulike=False):
 
 # toy model in top row, then violins and suppression heatmap in lower row
 # violins need more horizontal space than suppression heatmap, so need unevengrid
-def plot_alternative_suppression(fig, pathogens, colors):
+def plot_alternative_suppression(fig, pathogens, colors, zhao_definition=False):
     # Main grid for top and bottom rows
     gs = fig.add_gridspec(3, 1, height_ratios=[1, 0.13, 0.9])
 
@@ -2712,26 +2847,7 @@ def plot_alternative_suppression(fig, pathogens, colors):
     toy_ax1.set_ylabel("Incidence")
     # toy_ax2.set_title(" ")
 
-    # Bottom row: split into left (violin plots) and right (heatmap)
-    n_pathogens = len(pathogens)
-    gs_bottom = gs[2].subgridspec(1, 2, width_ratios=[1.5, 1], wspace=2)
-
-    # Left figure: violin axes span full vertical height of bottom row
-    gs_violins = gs_bottom[0].subgridspec(1, n_pathogens)
-    violin_axes = np.empty(n_pathogens, dtype=object)
-    for i in range(n_pathogens):
-        violin_axes[i] = fig.add_subplot(gs_violins[i])
-    suppression_violin(
-        violin_axes, pathogens, colors, left_annotations=[17, 20, 16, 4, 32, 61]
-    )
-
-    gs_heatmap = gs_bottom[1].subgridspec(1, 1)
-    heatmap_ax = fig.add_subplot(gs_heatmap[0])
-    im = plot_suppression_rank_heatmap(heatmap_ax, pathogens)
-    heatmap_ax.set_ylabel("Re-emerging after")
-    heatmap_ax.set_xlabel("Re-emerging before")
-    cbar = fig.colorbar(im, ax=heatmap_ax)
-    cbar.set_label("Frequency", fontsize=8)
+    _plot_flunet_figure_panels(fig, gs[2], pathogens, colors, zhao_definition)
 
     # # Panel labels A B C
     fig.text(0.035, 0.98, "A", fontsize=16, fontweight="bold", va="top", ha="left")
@@ -2740,295 +2856,42 @@ def plot_alternative_suppression(fig, pathogens, colors):
     fig.text(0.64, 0.5, "D", fontsize=16, fontweight="bold", va="top", ha="left")
 
 
-def plot_suppression_durations(fig, pathogens, countries, colors, AGE_GROUP_NAMES):
-    gs = fig.add_gridspec(9, 6, height_ratios=[1, 1, 0.1, 0.9, 0.9, 0.9, 0.9, 0.9, 3])
+def plot_FluNet_figure(fig, pathogens, colors, zhao_definition=False):
+    """Plot Figure 1's violins and rank heatmap without the toy-model panels."""
+    gs = fig.add_gridspec(1, 1)
+    _plot_flunet_figure_panels(fig, gs[0], pathogens, colors, zhao_definition)
+    fig.text(0.001, 0.98, "A", fontsize=16, fontweight="bold", va="top", ha="left")
+    fig.text(0.64, 0.98, "B", fontsize=16, fontweight="bold", va="top", ha="left")
 
-    # KPSC plots in top row (row 0)
-    kpsc_pathogens = [
-        "RSV",
-        "Metapneumovirus",
-        "Parainfluenza3",
-        "Adenovirus",
-        "InfluenzaA",
-        "InfluenzaB",
-    ]
-    kpsc_axis = np.empty(len(kpsc_pathogens), dtype=object)
-    # season age plots in row 1
-    season_age_axes = np.empty(len(kpsc_pathogens), dtype=object)
-    for i, pathogen in enumerate(kpsc_pathogens):
-        incax = fig.add_subplot(gs[0, i])
-        kpsc_axis[i] = incax
-        # color = colors[i]
-        last_pre_time, rebound_time = kpsc_proportion_positive_incidence_plot(
-            incax,
-            pathogen=pathogen,
-            AGE_GROUP_NAMES=AGE_GROUP_NAMES,
-            title="",
-            color="k",
-            aggregation="MS",
-            factor=100000,
-            annotations="simple",
-            definition="",
-            label="Data",
-            hosp=True,
-            dedup=False,
-            dpx=True,
-        )
-        # shade pink for period of suppression
-        incax.axvspan(last_pre_time, rebound_time, color="red", alpha=0.1, linewidth=0)
-        incax.set_yticklabels([])
-        incax.set_xticklabels([])
-        incax.set_xlim(pd.to_datetime("2015-05-01"), pd.to_datetime("2025-10-01"))
-        # Remove all spines except bottom
-        incax.spines["top"].set_visible(False)
-        incax.spines["right"].set_visible(False)
-        incax.spines["left"].set_visible(False)
-        incax.set_ylabel("")
-        incax.set_yticks([])
-        if i == 0:
-            incax.set_ylabel("KPSC", rotation=0, ha="right", labelpad=25)
-            incax2 = incax.twinx()
-            incax2.set_ylabel(
-                "Estimated\n+ve hospitalizations", rotation=90, va="center", fontsize=6
-            )
-            incax2.set_yticks([])
-            incax2.spines["right"].set_visible(False)
-            incax2.spines["left"].set_visible(True)
-            incax2.spines["top"].set_visible(False)
-            incax2.yaxis.set_label_position("left")
-            incax2.yaxis.tick_left()
 
-        incax.set_title(short_names.get(pathogen, pathogen))
-        incax.set_xticks(
-            pd.to_datetime(
-                [
-                    "2016-01-01",
-                    "2017-01-01",
-                    "2018-01-01",
-                    "2019-01-01",
-                    "2020-01-01",
-                    "2021-01-01",
-                    "2022-01-01",
-                    "2023-01-01",
-                    "2024-01-01",
-                    "2025-01-01",
-                ]
-            )
-        )
-        incax.set_xticklabels(
-            [
-                "",
-                "2017",
-                "",
-                "2019",
-                "",
-                "2021",
-                "",
-                "2023",
-                "",
-                "2025",
-            ],
-            fontsize=6,
-        )
-        for label in incax.get_xticklabels():
-            label.set_rotation(45)
-            label.set_horizontalalignment("right")
-            label.set_transform(
-                label.get_transform()
-                + mtransforms.ScaledTranslation(5 / 72.0, 3 / 72.0, fig.dpi_scale_trans)
-            )
+def _plot_flunet_figure_panels(fig, subplot_spec, pathogens, colors, zhao_definition):
+    n_pathogens = len(pathogens)
+    gs_bottom = subplot_spec.subgridspec(1, 2, width_ratios=[1.5, 1], wspace=2)
 
-        ageax = fig.add_subplot(gs[1, i])
-        season_age_axes[i] = ageax
-        plot_relative_age_incidence(
-            ageax, pathogen, group_names=["<1y", "<5y"], aggregation="YS-OCT"
-        )
-        ageax.set_xticklabels(
-            [
-                "",
-                "2016/17",
-                "",
-                "2018/19",
-                "",
-                "2020/21",
-                "",
-                "2022/23",
-                "",
-                "2024/25",
-            ],
-            fontsize=6,
-        )
-        ageax.set_xlim(pd.to_datetime("2015-05-01"), pd.to_datetime("2025-10-01"))
-        for label in ageax.get_xticklabels():
-            label.set_rotation(45)
-            label.set_horizontalalignment("right")
-            label.set_transform(
-                label.get_transform()
-                + mtransforms.ScaledTranslation(5 / 72.0, 3 / 72.0, fig.dpi_scale_trans)
-            )
-        ageax.axvspan(last_pre_time, rebound_time, color="red", alpha=0.1, linewidth=0)
-        # add grid
-        ageax.grid(axis="y", linestyle="-", linewidth=0.5, alpha=0.3)
-        ageax.grid(axis="x", linestyle="-", linewidth=0.5, alpha=0.3)
-        ageax.set_ylim(0.0, 0.5)
-        ageax.set_yticks([0, 0.1, 0.2, 0.3, 0.4, 0.5])
-        ageax.set_yticklabels(["0.0", "", "", "", "", "0.5"], fontsize=6)
-        if i > 0:
-            ageax.set_yticklabels(["", "", "", "", "", ""], fontsize=6)
-    season_age_axes[0].set_ylabel("KPSC", rotation=0, ha="right", labelpad=16)
-    sax2 = season_age_axes[0].twinx()
-    sax2.set_ylabel(
-        "Proportion of\nhospitalizations",
-        rotation=90,
-        va="center",
-        fontsize=6,
-        labelpad=16,
+    # Left figure: violin axes span full vertical height of bottom row
+    gs_violins = gs_bottom[0].subgridspec(1, n_pathogens)
+    violin_axes = np.empty(n_pathogens, dtype=object)
+    for i in range(n_pathogens):
+        violin_axes[i] = fig.add_subplot(gs_violins[i])
+    suppression_violin(
+        violin_axes,
+        pathogens,
+        colors,
+        left_annotations=kpsc_suppression_durations(
+            pathogens, zhao_definition=zhao_definition
+        ),
+        zhao_definition=zhao_definition,
     )
-    sax2.set_yticks([])
-    sax2.spines["right"].set_visible(False)
-    sax2.spines["left"].set_visible(True)
-    sax2.spines["top"].set_visible(False)
-    sax2.yaxis.set_label_position("left")
-    sax2.yaxis.tick_left()
-    # put legend in first plot
-    legend = season_age_axes[-1].legend(loc="best", fontsize=6)
-    legend.get_frame().set_facecolor("white")
-    legend.get_frame().set_edgecolor("black")
-    legend.get_frame().set_alpha(1)
-    legend.get_frame().set_linewidth(0.5)
-    legend.get_frame().set_boxstyle("square,pad=0")
 
-    # FluNet plots in middle rows (rows 3-7)
-    country_axes = np.empty((len(countries), len(pathogens)), dtype=object)
-    for j, country in enumerate(countries):
-        for i, pathogen in enumerate(pathogens):
-            ax = fig.add_subplot(gs[j + 3, i])
-            country_axes[j, i] = ax
-            plot_FluNet(ax, pathogen, country, linewidth=0.5)
-            ax.set_yticklabels([])
-            ax.set_xticklabels([])
-            # Remove all spines except bottom
-            ax.spines["top"].set_visible(False)
-            ax.spines["right"].set_visible(False)
-            ax.spines["left"].set_visible(False)
-            ax.set_yticks([])
-            # Add x tick labels only for middle column
-            ax.set_xticks(
-                pd.to_datetime(
-                    [
-                        "2016-01-01",
-                        "2017-01-01",
-                        "2018-01-01",
-                        "2019-01-01",
-                        "2020-01-01",
-                        "2021-01-01",
-                        "2022-01-01",
-                        "2023-01-01",
-                        "2024-01-01",
-                        "2025-01-01",
-                        "2026-01-01",
-                    ]
-                )
-            )
-            # if i == 5:
-            #     ax.set_xticklabels(["'16", "", "", "", "'20", "", "", "", "'24", "", ""])
-            # Add "Date" label only to middle column bottom row
-            # Add country titles at left
-            if j == 0:
-                ax.set_title(short_names.get(pathogen, pathogen))
-            if i == 0:
-                ax.set_ylabel(country, rotation=0, ha="right", labelpad=20)
-                ax2 = ax.twinx()
-                ax2.set_ylabel("Detected\ncases", rotation=90, va="center", fontsize=6)
-                ax2.set_yticks([])
-                ax2.spines["right"].set_visible(False)
-                ax2.spines["left"].set_visible(True)
-                ax2.spines["top"].set_visible(False)
-                ax2.yaxis.set_label_position("left")
-                ax2.yaxis.tick_left()
-            # in last row add small x-axis labels every two years at 45 degrees
-            if j == len(countries) - 1:
-                ax.set_xticklabels(
-                    [
-                        "",
-                        "2017",
-                        "",
-                        "2019",
-                        "",
-                        "2021",
-                        "",
-                        "2023",
-                        "",
-                        "2025",
-                        "",
-                    ],
-                    fontsize=6,
-                )
-                for label in ax.get_xticklabels():
-                    label.set_rotation(45)
-                    label.set_horizontalalignment("right")
-                    label.set_transform(
-                        label.get_transform()
-                        + mtransforms.ScaledTranslation(
-                            5 / 72.0, 3 / 72.0, fig.dpi_scale_trans
-                        )
-                    )
-            # for PIV in India, grey out plot after 2021-01-02 and annotate "No data"
-            if country == "India" and pathogen == "Parainfluenza":
-                ax.axvspan(
-                    pd.to_datetime("2021-03-01"),
-                    pd.to_datetime("2026-05-01"),
-                    color="grey",
-                    alpha=0.2,
-                    linewidth=0,
-                )
-                ax.annotate(
-                    "No data",
-                    xy=(pd.to_datetime("2021-06-01"), 50),
-                    xycoords="data",
-                    fontsize=6,
-                    color="black",
-                    ha="left",
-                    va="center",
-                )
-
-            # if j == 0:
-            #     ax.set_ylabel(short_names.get(pathogen, pathogen), rotation=0, ha='right')
-
-    # Violin plots in bottom row (row 8)
-    violin_axis = np.empty(len(pathogens), dtype=object)
-    for i in range(len(pathogens)):
-        violin_axis[i] = fig.add_subplot(gs[8, i])
-    suppression_violin(violin_axis, pathogens, colors)
-
-    # big label "C" on top left of kpsc plots, "B" on top left of country plots, "A" on top left of violin plots
-    kpsc_axis[0].text(
-        -0.5, 1.1, "A", transform=kpsc_axis[0].transAxes, fontsize=16, fontweight="bold"
+    gs_heatmap = gs_bottom[1].subgridspec(1, 1)
+    heatmap_ax = fig.add_subplot(gs_heatmap[0])
+    im = plot_suppression_rank_heatmap(
+        heatmap_ax, pathogens, zhao_definition=zhao_definition
     )
-    season_age_axes[0].text(
-        -0.5,
-        1.1,
-        "B",
-        transform=season_age_axes[0].transAxes,
-        fontsize=16,
-        fontweight="bold",
-    )
-    country_axes[0, 0].text(
-        -0.5,
-        1.1,
-        "C",
-        transform=country_axes[0, 0].transAxes,
-        fontsize=16,
-        fontweight="bold",
-    )
-    violin_axis[0].text(
-        -0.5,
-        1.1,
-        "D",
-        transform=violin_axis[0].transAxes,
-        fontsize=16,
-        fontweight="bold",
-    )
+    heatmap_ax.set_ylabel("Re-emerging after")
+    heatmap_ax.set_xlabel("Re-emerging before")
+    cbar = fig.colorbar(im, ax=heatmap_ax)
+    cbar.set_label("Frequency", fontsize=8)
 
 
 nice_age_group_names = ["<3m", "3–11m", "1–4y", "5–17y", "18–49y", "50–64y", "≥65y"]
@@ -3591,8 +3454,12 @@ def plot_stochastic_fits(
                 stacklevel=2,
             )
             ax.text(
-                0.5, 0.5, "Deterministic solve failed",
-                ha="center", va="center", transform=ax.transAxes,
+                0.5,
+                0.5,
+                "Deterministic solve failed",
+                ha="center",
+                va="center",
+                transform=ax.transAxes,
             )
             continue
 
@@ -3608,8 +3475,12 @@ def plot_stochastic_fits(
                 stacklevel=2,
             )
             ax.text(
-                0.5, 0.5, "Deterministic incidence non-finite",
-                ha="center", va="center", transform=ax.transAxes,
+                0.5,
+                0.5,
+                "Deterministic incidence non-finite",
+                ha="center",
+                va="center",
+                transform=ax.transAxes,
             )
             continue
         initial_state = deterministic_solution.ys[0]
@@ -5663,9 +5534,24 @@ if __name__ == "__main__":
         help="Posterior samples per source (default: %(default)s)",
     )
     parser.add_argument(
+        "--font_size",
+        type=int,
+        default=16,
+        help="Figures font size.",
+    )
+    parser.add_argument(
         "--seed", type=int, default=260604, help="Sampling seed (default: %(default)s)"
     )
+    parser.add_argument(
+        "--zhao_definition",
+        action="store_true",
+        help=(
+            "Use the Zhao definition of the FluNet suppression period "
+            "(reads and saves files with a _zhao suffix)"
+        ),
+    )
     args = parser.parse_args()
+    zhao_suffix = "_zhao" if args.zhao_definition else ""
     try:
         sources = load_analysis_sources(args.config, "plotting", args.fit_set)
         overrides = {
@@ -5681,7 +5567,7 @@ if __name__ == "__main__":
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     control = sources[0].controls
-    plt.rcParams.update({"font.size": 16})
+    plt.rcParams.update({"font.size": args.font_size})
     # text type is palatino
     plt.rcParams["font.family"] = "sans-serif"
     plt.rcParams["font.sans-serif"] = ["Helvetica"]
@@ -5828,8 +5714,10 @@ if __name__ == "__main__":
     # # Figure 1: Toy Model and FluNet Figure
     # # ==========================================
     # fig = plt.figure(figsize=(6.5, 4), constrained_layout=True)
-    # plot_alternative_suppression(fig, flunet_pathogens, colors)
-    # plt.savefig("Figures/Figure1.pdf", dpi=300, bbox_inches='tight')
+    # plot_alternative_suppression(
+    #     fig, flunet_pathogens, colors, zhao_definition=args.zhao_definition
+    # )
+    # plt.savefig(f"Figures/Figure1{zhao_suffix}.pdf", dpi=300, bbox_inches='tight')
     # plt.close()
 
     # # ==========================================
@@ -6079,18 +5967,18 @@ if __name__ == "__main__":
 
     # ### suppression order heatmaps with tropical and nontropical
     # # fig, ax = plt.subplots(1,3,figsize=(6.5,3), layout="constrained", sharey=True, sharex=True)
-    # # plot_suppression_rank_heatmap(ax[0], flunet_pathogens, tropical="All", pvals=False)
+    # # plot_suppression_rank_heatmap(ax[0], flunet_pathogens, tropical="All", pvals=False, zhao_definition=args.zhao_definition)
     # # ax[0].set_title("All")
-    # # plot_suppression_rank_heatmap(ax[1], flunet_pathogens, tropical="Tropical", pvals=False)
+    # # plot_suppression_rank_heatmap(ax[1], flunet_pathogens, tropical="Tropical", pvals=False, zhao_definition=args.zhao_definition)
     # # ax[1].set_title("Tropical")
-    # # im = plot_suppression_rank_heatmap(ax[2], flunet_pathogens, tropical="Nontropical", pvals=False)
+    # # im = plot_suppression_rank_heatmap(ax[2], flunet_pathogens, tropical="Nontropical", pvals=False, zhao_definition=args.zhao_definition)
     # # ax[2].set_title("Nontropical")
     # # ax[0].set_ylabel("Re-emerging after")
     # # ax[1].set_xlabel("Re-emerging before")
     # # # add colorbar
     # # cbar = fig.colorbar(im, ax=ax.ravel().tolist(), shrink=0.6)
     # # cbar.set_label("Frequency")
-    # # plt.savefig("Figures/Suppression_rank_heatmap_tropical.png", dpi=500)
+    # # plt.savefig(f"Figures/Suppression_rank_heatmap_tropical{zhao_suffix}.png", dpi=500)
 
     # # # 1) % of all cases occurring in previously-infected individuals
     # # # 2) % of all transmission coming from previously-infected individuals
@@ -6540,12 +6428,12 @@ if __name__ == "__main__":
     # # # # plot_mcmc_corner(sources[0], NAG=NAG)
 
     # # # # fig, ax = plt.subplots(figsize=(3,3))
-    # # # # im = plot_suppression_rank_heatmap(ax, flunet_pathogens)
+    # # # # im = plot_suppression_rank_heatmap(ax, flunet_pathogens, zhao_definition=args.zhao_definition)
     # # # # # ax.set_title("How often does y re-emerge before x?")
     # # # # ax.set_ylabel("How often does...")
     # # # # ax.set_xlabel("re-emerge after ...?")
     # # # # plt.tight_layout()
-    # # # # plt.savefig(f"Figures/suppression_rank_heatmap.png", dpi=300)
+    # # # # plt.savefig(f"Figures/suppression_rank_heatmap{zhao_suffix}.png", dpi=300)
 
     # # # # # ## plot MCMC corners and traces for all pathogens
     # for source in sources:
@@ -6572,21 +6460,7 @@ if __name__ == "__main__":
     #     plt.close()
 
     # # ## Generate supplemental figures of all FluNet timeseries
-    # # directory_path = "Data/Processed/FluNetTimeseries/"
-    # # countries = []
-    # # for filename in os.listdir(directory_path):
-    # #     if filename.endswith(".csv"):
-    # #         country = filename.split("__")[0]
-    # #         if country not in countries:
-    # #             countries.append(country)
-    # # countries.sort()
-    # # # iterate over chunks of ten countries and plot their FluNet data
-    # # # for i in range(0, len(countries), 15):
-    # # #     fig, axes = plt.subplots(min(15, len(countries) - i), 6, figsize=(6.5,9))
-    # # #     countries_chunk = countries[i:i+15]
-    # # #     plot_FluNet_chunk(axes, countries_chunk, flunet_pathogens)
-    # # #     plt.tight_layout()
-    # # #     plt.savefig(f"Figures//FluNetTimeseries_{countries[i]}_to_{countries[min(i+14, len(countries)-1)]}.png", dpi=300)
+    # # save_FluNet_timeseries_figures(flunet_pathogens, zhao_definition=args.zhao_definition)
 
     # # # ## Generate Figure 2: age-structured fits figure
     # # # fig, axes = plt.subplots(7, 6, figsize=(6.5,6.5), layout="constrained")

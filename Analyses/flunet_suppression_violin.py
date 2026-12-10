@@ -25,6 +25,18 @@ DQ_ZERO_RUN_SETS = [
     ("set4", {"Adenovirus", "Parainfluenza", "Metapneumovirus", "RSV"}),
     ("set6", {"Adenovirus", "Parainfluenza", "Metapneumovirus", "RSV", "InfluenzaA", "InfluenzaB"}),
 ]
+ZHAO_SUFFIX = "_zhao"
+ZHAO_UP_WEEK_LAG = 4
+ZHAO_MIN_CONSECUTIVE_UP_WEEKS = 4
+ZHAO_PRE_ONSET_START = pd.Timestamp("2019-01-01")
+ZHAO_PRE_ONSET_END = pd.Timestamp("2020-01-01")
+WEEKS_PER_MONTH = 365.25 / 12 / 7
+
+
+def with_zhao_suffix(path: Path) -> Path:
+    if path.stem.endswith(ZHAO_SUFFIX):
+        return path
+    return path.with_name(f"{path.stem}{ZHAO_SUFFIX}{path.suffix}")
 
 
 def parse_args() -> argparse.Namespace:
@@ -82,6 +94,17 @@ def parse_args() -> argparse.Namespace:
         type=str,
         default="2020-03-01",
         help="Suppression search anchor date (YYYY-MM-DD)",
+    )
+    parser.add_argument(
+        "--zhao-definition",
+        action="store_true",
+        help=(
+            "Define suppression as the time from the last epidemic onset in 2019 before the anchor date to the "
+            "first epidemic onset on or after it. An onset is the first week of a run of at least "
+            f"{ZHAO_MIN_CONSECUTIVE_UP_WEEKS} consecutive up-weeks (weeks with more cases than "
+            f"{ZHAO_UP_WEEK_LAG} weeks prior). Exclusions are the same as for the threshold definition. "
+            f"Results, summary and figure outputs get a {ZHAO_SUFFIX} suffix."
+        ),
     )
     parser.add_argument(
         "--threshold-divisor",
@@ -174,6 +197,12 @@ def parse_args() -> argparse.Namespace:
     )
     args = parser.parse_args()
 
+    if args.zhao_definition:
+        args.output_csv = with_zhao_suffix(args.output_csv)
+        args.output_summary_csv = with_zhao_suffix(args.output_summary_csv)
+        args.output_figure = with_zhao_suffix(args.output_figure)
+        args.output_example_figure = with_zhao_suffix(args.output_example_figure)
+
     if args.example_country_pathogen is not None:
         token = args.example_country_pathogen.strip()
         token_lower = token.lower()
@@ -202,7 +231,7 @@ def parse_args() -> argparse.Namespace:
     return args
 
 
-def load_and_aggregate_monthly(input_path: Path) -> pd.DataFrame:
+def load_flunet(input_path: Path) -> pd.DataFrame:
     keep_cols = ["COUNTRY_AREA_TERRITORY", "ISO_WEEKSTARTDATE", SPEC_PROCESSED_COLUMN] + [
         spec["column"] for spec in PATHOGEN_SPECS
     ]
@@ -213,16 +242,27 @@ def load_and_aggregate_monthly(input_path: Path) -> pd.DataFrame:
     for spec in PATHOGEN_SPECS:
         df.loc[:, spec["column"]] = pd.to_numeric(df[spec["column"]], errors="coerce").fillna(0.0)
     df.loc[:, SPEC_PROCESSED_COLUMN] = pd.to_numeric(df[SPEC_PROCESSED_COLUMN], errors="coerce").fillna(0.0)
+    return df
 
-    df = df.assign(month_start=df["ISO_WEEKSTARTDATE"].dt.to_period("M").dt.to_timestamp())
-    monthly = (
-        df.groupby(["COUNTRY_AREA_TERRITORY", "month_start"], as_index=False)[
+
+def aggregate_counts(df: pd.DataFrame, time_col: str) -> pd.DataFrame:
+    return (
+        df.groupby(["COUNTRY_AREA_TERRITORY", time_col], as_index=False)[
             [SPEC_PROCESSED_COLUMN] + [spec["column"] for spec in PATHOGEN_SPECS]
         ]
         .sum()
-        .sort_values(["COUNTRY_AREA_TERRITORY", "month_start"])
+        .sort_values(["COUNTRY_AREA_TERRITORY", time_col])
     )
-    return monthly
+
+
+def aggregate_monthly(df: pd.DataFrame) -> pd.DataFrame:
+    df = df.assign(month_start=df["ISO_WEEKSTARTDATE"].dt.to_period("M").dt.to_timestamp())
+    return aggregate_counts(df, "month_start")
+
+
+def aggregate_weekly(df: pd.DataFrame) -> pd.DataFrame:
+    df = df.assign(week_start=df["ISO_WEEKSTARTDATE"].dt.normalize())
+    return aggregate_counts(df, "week_start")
 
 
 def month_diff(start: pd.Timestamp, end: pd.Timestamp) -> int:
@@ -500,6 +540,56 @@ def evaluate_suppression(
     return out
 
 
+def find_epidemic_onsets(weekly_series: pd.Series) -> pd.DatetimeIndex:
+    """Return the first week of every run of consecutive up-weeks long enough to count as an onset.
+
+    An up-week has more cases than the week ZHAO_UP_WEEK_LAG weeks earlier. The series must be
+    sorted and contiguous at weekly frequency.
+    """
+    values = weekly_series.to_numpy(dtype=float)
+    is_up = np.zeros(len(values), dtype=bool)
+    is_up[ZHAO_UP_WEEK_LAG:] = values[ZHAO_UP_WEEK_LAG:] > values[:-ZHAO_UP_WEEK_LAG]
+
+    padded = np.concatenate(([False], is_up, [False]))
+    edges = np.flatnonzero(padded[1:] != padded[:-1])
+    run_starts, run_ends = edges[::2], edges[1::2]
+    onset_idx = run_starts[(run_ends - run_starts) >= ZHAO_MIN_CONSECUTIVE_UP_WEEKS]
+    return pd.DatetimeIndex(weekly_series.index[onset_idx])
+
+
+def evaluate_suppression_zhao(weekly_series: pd.Series, anchor_date: pd.Timestamp) -> dict:
+    """Use the last onset in [2019-01-01, 2020-01-01) and the first on or after the anchor."""
+    weekly_series = weekly_series.sort_index()
+    series_end = weekly_series.index.max() if len(weekly_series) else pd.NaT
+    onsets = find_epidemic_onsets(weekly_series)
+
+    pre_onsets = onsets[
+        (onsets >= ZHAO_PRE_ONSET_START) & (onsets < ZHAO_PRE_ONSET_END) & (onsets < anchor_date)
+    ]
+    if pre_onsets.empty:
+        return empty_exclusion("no_epidemic_onset_in_2019", series_end)
+
+    last_pre_time = pre_onsets.max()
+    post_onsets = onsets[onsets >= anchor_date]
+    is_right_censored = bool(post_onsets.empty)
+    rebound_time = pd.NaT if is_right_censored else post_onsets.min()
+    end_time = series_end if is_right_censored else rebound_time
+    duration_weeks = (end_time - last_pre_time).days / 7
+
+    return {
+        "status": "ok",
+        "reason": "right_censored" if is_right_censored else "observed_rebound",
+        "threshold": np.nan,
+        "dip_time": pd.NaT,
+        "last_pre_time": last_pre_time,
+        "rebound_time": rebound_time,
+        "suppression_duration_months": duration_weeks / WEEKS_PER_MONTH,
+        "suppression_duration_weeks": duration_weeks,
+        "is_right_censored": is_right_censored,
+        "series_end": series_end,
+    }
+
+
 def build_results(
     monthly_df: pd.DataFrame,
     anchor_date: pd.Timestamp,
@@ -512,13 +602,26 @@ def build_results(
     pre2020_monitoring_threshold: float,
     pre2020_max_lookback_years: int,
     pre2020_baseline_gap_cap_months: int,
+    zhao_weekly_df: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
+    """Build per country-pathogen results.
+
+    Passing zhao_weekly_df selects the Zhao definition: exclusions are those of the threshold
+    definition, plus series without an epidemic onset in 2019 before the anchor date.
+    """
     rows: list[dict] = []
     country_dq_idx = country_dq.set_index("country")
+    use_zhao = zhao_weekly_df is not None
+    weekly_by_country = (
+        {country: df for country, df in zhao_weekly_df.groupby("COUNTRY_AREA_TERRITORY")} if use_zhao else {}
+    )
 
     for country, country_df in monthly_df.groupby("COUNTRY_AREA_TERRITORY"):
         country_df = country_df.set_index("month_start").sort_index()
         full_month_idx = pd.date_range(country_df.index.min(), country_df.index.max(), freq="MS")
+        if use_zhao:
+            country_weekly_df = weekly_by_country[country].set_index("week_start").sort_index()
+            full_week_idx = pd.date_range(country_weekly_df.index.min(), country_weekly_df.index.max(), freq="7D")
         country_diag = country_dq_idx.loc[country]
         processed_series = country_df[SPEC_PROCESSED_COLUMN].reindex(full_month_idx, fill_value=0.0)
         # SPEC_PROCESSED_NB is influenza-focused; keep months with any pathogen detections
@@ -593,11 +696,23 @@ def build_results(
                     if float(row.get("excess_gap_months", np.nan)) <= 0:
                         row["country_level_no_excess_gap_warning"] = True
 
+        if use_zhao:
+            # Exclusions are shared with the threshold definition; only the period itself is redefined.
+            # Excluded rows that carry a threshold period keep their exclusion but report the Zhao period.
+            for row in country_rows:
+                if pd.isna(row["suppression_duration_months"]):
+                    continue
+                weekly_series = country_weekly_df[row["pathogen_column"]].reindex(full_week_idx, fill_value=0.0)
+                zhao = evaluate_suppression_zhao(weekly_series=weekly_series, anchor_date=anchor_date)
+                if row["status"] == "excluded":
+                    zhao.update(status=row["status"], reason=row["reason"])
+                row.update(zhao)
+
         rows.extend(country_rows)
     return pd.DataFrame(rows)
 
 
-def make_violin_plot(results: pd.DataFrame, output_figure: Path) -> None:
+def make_violin_plot(results: pd.DataFrame, output_figure: Path, zhao_definition: bool = False) -> None:
     plot_df = results[results["status"] == "ok"].copy()
     if plot_df.empty:
         raise RuntimeError("No valid suppression durations were found. Plot cannot be generated.")
@@ -667,7 +782,8 @@ def make_violin_plot(results: pd.DataFrame, output_figure: Path) -> None:
     ax.set_xticks(positions)
     ax.set_xticklabels(labels)
     ax.set_ylabel("Suppression duration (months)")
-    ax.set_title("COVID-era suppression duration across countries (FluNet)")
+    source_label = "FluNet, Zhao definition" if zhao_definition else "FluNet"
+    ax.set_title(f"COVID-era suppression duration across countries ({source_label})")
     ax.grid(axis="y", alpha=0.2)
 
     # Legend for censoring markers.
@@ -788,12 +904,14 @@ def choose_example_countries(
 
 
 def plot_example_country_timeseries(
-    monthly_df: pd.DataFrame,
+    counts_df: pd.DataFrame,
     results: pd.DataFrame,
     example_countries: list[str],
     output_path: Path,
+    weekly: bool = False,
 ) -> None:
-    monthly_idx = monthly_df.set_index(["COUNTRY_AREA_TERRITORY", "month_start"]).sort_index()
+    time_col, freq = ("week_start", "7D") if weekly else ("month_start", "MS")
+    monthly_idx = counts_df.set_index(["COUNTRY_AREA_TERRITORY", time_col]).sort_index()
     result_idx = results.set_index(["country", "pathogen"])
     n_rows = len(PATHOGEN_SPECS)
     n_cols = len(example_countries)
@@ -825,7 +943,7 @@ def plot_example_country_timeseries(
                 ax.set_axis_off()
                 continue
 
-            full_idx = pd.date_range(country_series.index.min(), country_series.index.max(), freq="MS")
+            full_idx = pd.date_range(country_series.index.min(), country_series.index.max(), freq=freq)
             country_series = country_series.reindex(full_idx, fill_value=0.0)
             ax.plot(country_series.index, country_series.values, color="#2563eb", linewidth=1)
 
@@ -852,9 +970,9 @@ def plot_example_country_timeseries(
                         ax.scatter([last_pre_time], [y_level], color="black", s=10, zorder=3)
                         if pd.notna(rebound_time):
                             ax.scatter([rebound_time], [y_level], color="black", s=10, zorder=3)
-                        label = f"{int(duration)} mo" if pd.notna(duration) else "NA"
+                        label = f"{duration:.0f} mo" if pd.notna(duration) else "NA"
                         if is_censored:
-                            label = f"{int(duration)}+ mo"
+                            label = f"{duration:.0f}+ mo"
                         ax.text(
                             last_pre_time + (end_time - last_pre_time) / 2,
                             y_level,
@@ -899,12 +1017,13 @@ def plot_example_country_timeseries(
             ax.tick_params(axis="y", labelsize=7)
 
     fig.suptitle(
-        "FluNet monthly time series in random countries with annotated suppression duration",
+        f"FluNet {'weekly' if weekly else 'monthly'} time series in random countries "
+        "with annotated suppression duration",
         fontsize=12,
         y=0.995,
     )
     for ax in axes[-1, :]:
-        ax.set_xlabel("Month", fontsize=8)
+        ax.set_xlabel("Week" if weekly else "Month", fontsize=8)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     fig.tight_layout(rect=[0, 0, 1, 0.985])
@@ -938,7 +1057,9 @@ def main() -> None:
     if np.isnan(dq_post_start_date.value):
         raise ValueError(f"Invalid dq-post-start-date: {args.dq_post_start_date}")
 
-    monthly_df = load_and_aggregate_monthly(args.input)
+    flunet_df = load_flunet(args.input)
+    monthly_df = aggregate_monthly(flunet_df)
+    weekly_df = aggregate_weekly(flunet_df) if args.zhao_definition else None
     n_timeseries_files = export_country_pathogen_timeseries(
         monthly_df=monthly_df,
         output_dir=args.output_timeseries_dir,
@@ -965,6 +1086,7 @@ def main() -> None:
         pre2020_monitoring_threshold=args.pre2020_monitoring_threshold,
         pre2020_max_lookback_years=args.pre2020_max_lookback_years,
         pre2020_baseline_gap_cap_months=args.pre2020_baseline_gap_cap_months,
+        zhao_weekly_df=weekly_df,
     )
 
     args.output_csv.parent.mkdir(parents=True, exist_ok=True)
@@ -977,7 +1099,7 @@ def main() -> None:
     args.output_summary_csv.parent.mkdir(parents=True, exist_ok=True)
     summary.to_csv(args.output_summary_csv, index=False)
 
-    make_violin_plot(results, args.output_figure)
+    make_violin_plot(results, args.output_figure, zhao_definition=args.zhao_definition)
     example_countries = choose_example_countries(
         results=results,
         n_countries=args.n_example_countries,
@@ -986,10 +1108,11 @@ def main() -> None:
         require_all_pathogens=not args.allow_partial_example_countries,
     )
     plot_example_country_timeseries(
-        monthly_df=monthly_df,
+        counts_df=weekly_df if args.zhao_definition else monthly_df,
         results=results,
         example_countries=example_countries,
         output_path=args.output_example_figure,
+        weekly=args.zhao_definition,
     )
 
     excluded_counts = results[results["status"] != "ok"].groupby("reason").size().to_dict()
