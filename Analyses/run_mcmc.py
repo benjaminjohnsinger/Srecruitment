@@ -128,12 +128,20 @@ def _inverse_transform_first_param(x):
 
 
 def _initial_positions_around_fit(
-    key, fit, n_walkers, bounds, transform_first_param=False, spread=0.03
+    key,
+    fit,
+    n_walkers,
+    bounds,
+    transform_first_param=False,
+    spread=0.03,
+    param_names=None,
 ):
     fit = jnp.asarray(fit)
     bounds = jnp.asarray(bounds)
     if fit.ndim != 1 or bounds.shape != (fit.shape[0], 2):
         raise ValueError("The evosax fit must match the target parameter bounds.")
+    if param_names is not None and len(param_names) != len(fit):
+        raise ValueError("Parameter names must match the evosax fit.")
     if not np.isfinite(fit).all() or not np.isfinite(bounds).all():
         raise ValueError("The evosax fit and target bounds must be finite.")
     if np.any(bounds[:, 0] >= bounds[:, 1]):
@@ -158,6 +166,19 @@ def _initial_positions_around_fit(
         lower_bounds,
         upper_bounds,
     )
+    constant_parameters = np.flatnonzero(
+        np.all(np.asarray(positions) == np.asarray(positions)[0], axis=0)
+    )
+    if len(constant_parameters):
+        names = (
+            [param_names[index] for index in constant_parameters]
+            if param_names is not None
+            else [f"parameter {index}" for index in constant_parameters]
+        )
+        raise ValueError(
+            "Initial positions must vary across walkers for every parameter; "
+            f"no variation for: {', '.join(names)}."
+        )
     return positions
 
 
@@ -171,12 +192,18 @@ def _evosax_initial_positions(
     n_walkers,
     bounds,
     transform_first_param=False,
+    param_names=None,
 ):
     _, fit, _ = load_optimization_results(
         "evosax_DE", pathogen, seed, lockdown, option1, option2
     )
     return _initial_positions_around_fit(
-        key, fit, n_walkers, bounds, transform_first_param=transform_first_param
+        key,
+        fit,
+        n_walkers,
+        bounds,
+        transform_first_param=transform_first_param,
+        param_names=param_names,
     )
 
 
@@ -1153,6 +1180,7 @@ if __name__ == "__main__":
                 n_walkers,
                 bounds,
                 transform_first_param=TRANSFORM_FIRST_PARAM,
+                param_names=param_names,
             )
             print(f"Starting {pathogen} from the evosax fit.", flush=True)
         else:
