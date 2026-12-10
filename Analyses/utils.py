@@ -2091,6 +2091,16 @@ def load_mcmc_chain(
             f"Outputs/mcmc_samples_DE*ove_{p_mid}{base_name}{suffix}_refined.csv",
         )
     ]
+    # Output labels now describe only the ramps and initialization modes that
+    # actually ran.  Keep exact legacy matches first, then cover renamed
+    # variants (and their no-ramp form) without assuming every option bit adds
+    # a suffix.
+    patterns.extend(
+        [
+            f"Outputs/mcmc_samples_DESnooker_{p_mid}{base_name}*_refined.csv",
+            f"Outputs/mcmc_samples_DESnooker_{p_mid}{base_name}*_refined_nonadaptive.csv",
+        ]
+    )
     filepath_chain = next((m for p in patterns for m in glob.glob(p)), None)
     if not filepath_chain:
         print(f"Results file not found for {base_name}")
