@@ -502,7 +502,7 @@ def plot_traces(
         tau, n_steps, segment = _trace_autocorrelation(mcmc_samples)
         param_names = [
             (
-                f"{name} (tau={value:.1f} {'<=' if value <= n_steps / 50 else '>'} N/50)"
+                f"{name} [{value:.1f} {'v' if value <= n_steps / 50 else 'x'}]"
                 if np.isfinite(value) and value > 0
                 else f"{name} (tau=N/A)"
             )
@@ -510,6 +510,11 @@ def plot_traces(
         ]
         diagnostic_title = (
             f"N/50 = {n_steps / 50:.1f} (N={n_steps} retained steps; {segment})"
+            + (
+                ", converged"
+                if np.all(np.isfinite(tau) & (tau > 0) & (tau <= n_steps / 50))
+                else ""
+            )
         )
         title = f"{title}\n{diagnostic_title}" if title else diagnostic_title
     _, n_walkers, n_params = mcmc_samples.shape
@@ -948,14 +953,14 @@ if __name__ == "__main__":
         "--start-from-evosax",
         dest="start_from_evosax",
         action="store_true",
-        default=None,
+        default=True,
         help="Start walkers around the evosax fit (the default unless another initialization is selected).",
     )
     parser.add_argument(
-        "--no-start-from-evosax",
+        "--start-from-mcmc",
         dest="start_from_evosax",
         action="store_false",
-        default=None,
+        default=True,
         help="Start from an MCMC chain using the specified model controls.",
     )
     parser.add_argument(
@@ -1065,15 +1070,25 @@ if __name__ == "__main__":
             fade_option = _fade_in_option(option1, source_option1)
         except ValueError as exc:
             parser.error(str(exc))
-    ramp_label = ("_mtyscale" if "mty" in option1 else "") + (
-        "_rhoscale" if "bb" in option1 else ""
+    ramp_label = (
+        "_mtyscale"
+        if (
+            ("mty" in option1)
+            and not ((args.fade_in is None) or (args.fade_in == "none"))
+        )
+        else ""
+    ) + (
+        "_rhoscale"
+        if (
+            ("bb" in option1)
+            and not ((args.fade_in is None) or (args.fade_in == "none"))
+        )
+        else ""
     )
     if start_from_evosax:
         ramp_label += "_evosax"
         burn_in_schedule = [(1.0, args.burn_in_length)]
     if lhs_init:
-        # No ramp is run, and outputs must not mix with burn-in-initialized chains.
-        ramp_label = "_mtyscale" if "mty" in option1 else ""
         run_label += lhs_label
 
     for pathogen, option2 in zip(pathogens, option2s):
