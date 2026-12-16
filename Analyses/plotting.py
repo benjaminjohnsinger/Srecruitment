@@ -4459,6 +4459,28 @@ math_names = {
     "AGE_OBS_7": r"$\psi_{\text{≥65y}}$",
 }
 
+nice_parameter_names = {
+    "BETA": "transmission strength",
+    "SEASONALITY": "seasonal forcing amplitude",
+    "OFFSET": "seasonal forcing phase",
+    "WANE2": "waning rate",
+    "S_REL1": "susceptibility after first infection",
+    "S_REL2": "susceptibility after second infection",
+    "D_REL1": "susceptibility to disease after first infection",
+    "D_REL2": "susceptibility to disease after second infection",
+    "EXTRA_IMMUNITY": r"$x$",
+    "FIRST_IMMUNITY": r"$y$",
+    "FIRST_DIS_INF_FACTOR": r"$z$",
+    "F1": "NPI sensitivity",
+    "R1": "NPI relaxation rate",
+    "AGE_OBS_1": "disease susceptibility <3m",
+    "AGE_OBS_2": "disease susceptibility 3–11m",
+    "AGE_OBS_3": "disease susceptibility 1–4y",
+    "AGE_OBS_4": "disease susceptibility 5–17y",
+    "AGE_OBS_5": "disease susceptibility 18–39y",
+    "AGE_OBS_6": "disease susceptibility 40–64y",
+    "AGE_OBS_7": "disease susceptibility ≥65y",
+}
 
 def plot_correlation_matrix_difference(
     ax, chain1, chain2, param_names1, param_names2, select_param_names, cbar=True
@@ -5153,6 +5175,145 @@ def plot_phase_diagram(
 
 
 # plot phase diagrams using samples from chain for each pathogen in passed list
+def plot_suppression_order_sensitivity(
+    ax,
+    sources: FitSourceSet,
+    points,
+    state0,
+    parameter,
+    NAG=7,
+    n_samples=5000,
+    rng=None,
+    max_perturbation=0.5,
+    n_perturbations=30,
+):
+    """Plot ranking disagreement under multiplicative parameter perturbations.
+
+    ``parameter`` is a fitted parameter name from ``parameters_names_bounds``.
+    Each perturbation is the standard deviation of a normal multiplier with
+    mean 1, shared across sources for each sample; multipliers are not clipped
+    to parameter bounds. ``canonical_order`` is a permutation of source indices
+    in ascending suppression-duration order.
+    ``anchor_idx`` indexes the incidence series (one shorter than ``points``).
+    No detected suppression is assigned duration zero, as in the original
+    analysis. Paired samples with non-finite incidence in any source are
+    omitted; a perturbation with no valid pairs has a NaN disagreement.
+    Returns the disagreement fraction for each perturbation.
+    """
+    from likelihood import run_simulation
+    from sim_grid import suppression_duration_single_series
+
+    points = np.asarray(points)
+    anchor_t = date_to_t(pd.to_datetime("2020-01-01"))
+    anchor_idx = int(np.searchsorted(points, anchor_t, side="right"))-1
+    perturbations = max_perturbation * np.linspace(0, 1, n_perturbations)
+    perturbations = np.asarray(perturbations, dtype=float)
+    canonical_order = np.asarray([3,2,0,1,4,5])
+    if points.ndim != 1 or len(points) < 4 or not np.all(np.isfinite(points)):
+        raise ValueError("points must be a finite one-dimensional simulation grid")
+    if np.any(np.diff(points) <= 0):
+        raise ValueError("points must be strictly increasing")
+    if not isinstance(anchor_idx, (int, np.integer)) or not (
+        0 < anchor_idx < len(points) - 2
+    ):
+        raise ValueError("anchor_idx must leave incidence points before and after the anchor")
+    if (
+        perturbations.ndim != 1
+        or not len(perturbations)
+        or not np.all(np.isfinite(perturbations))
+        or np.any(perturbations < 0)
+    ):
+        raise ValueError(
+            "perturbations must be a non-empty array of finite non-negative standard deviations"
+        )
+    if canonical_order.ndim != 1 or not np.array_equal(np.sort(canonical_order), np.arange(len(sources))):
+        raise ValueError("canonical_order must be a permutation of source indices")
+    if not isinstance(n_samples, (int, np.integer)) or n_samples < 1:
+        raise ValueError("n_samples must be a positive integer")
+
+    rng = np.random if rng is None else rng
+    chains = []
+    for source in sources:
+        names, _ = parameters_names_bounds(source.controls, NAG=NAG)
+        if parameter not in names:
+            raise ValueError(
+                f"Parameter {parameter!r} is not fitted for "
+                f"{source.controls.pathogen.full_name}."
+            )
+        chain = _load_source_chain(source, prefix="")
+        if chain.shape[1] != len(names):
+            raise ValueError(
+                f"Chain parameter count does not match fitted names for "
+                f"{source.controls.pathogen.full_name}."
+            )
+        if len(chain) < n_samples:
+            raise ValueError(
+                f"Not enough MCMC samples for {source.controls.pathogen.full_name}: "
+                f"requested {n_samples}, found {len(chain)}."
+            )
+        chains.append((chain, names.index(parameter)))
+
+    durations = np.empty((len(sources), len(perturbations), n_samples))
+    valid_pairs = np.ones((len(perturbations), n_samples), dtype=bool)
+    simulations = []
+    for source in sources:
+        def suppression_duration(x, controls=source.controls):
+            params = x_to_params(x, controls, NAG=NAG)
+            solution = run_simulation(params, state0, int(points[-1]), points, NAG=NAG)
+            trajectory = jnp.diff(solution.ys.T[-NAG:, :], axis=1).T
+            incidence = trajectory.sum(axis=1)
+            duration = suppression_duration_single_series(incidence, anchor_idx)
+            successful = solution.result == RESULTS.successful
+            finite = jnp.all(jnp.isfinite(incidence))
+            return jnp.where(jnp.isnan(duration), 0, duration), successful, finite
+
+        simulations.append(jax.jit(jax.vmap(suppression_duration)))
+
+    for pi, perturbation in enumerate(perturbations):
+        multipliers = rng.normal(1, perturbation, size=n_samples)
+        for source_idx, (source, (chain, parameter_idx), simulate) in enumerate(
+            zip(sources, chains, simulations)
+        ):
+            indices = rng.choice(len(chain), size=n_samples, replace=False)
+            samples = jnp.asarray(chain[indices, :])
+            samples = samples.at[:, parameter_idx].multiply(multipliers)
+            result, successful, finite = simulate(samples)
+            if not np.all(successful):
+                warnings.warn(
+                    f"Simulation failed for "
+                    f"{source.controls.pathogen.full_name} at perturbation {perturbation}.",
+                    RuntimeWarning,
+                )
+            finite = np.asarray(finite)
+            if not np.all(finite):
+                warnings.warn(
+                    f"{source.controls.pathogen.full_name}: omitting "
+                    f"{np.count_nonzero(~finite)} paired samples with non-finite incidence "
+                    f"at perturbation {perturbation}.",
+                    RuntimeWarning,
+                )
+                valid_pairs[pi] &= finite
+            durations[source_idx, pi, :] = result
+
+    ranked = np.argsort(durations, axis=0)
+    distances = np.full(len(perturbations), np.nan)
+    for pi, perturbation in enumerate(perturbations):
+        if np.any(valid_pairs[pi]):
+            distances[pi] = np.mean(
+                ranked[:, pi, :][:, valid_pairs[pi]] != canonical_order[:, None]
+            )
+        else:
+            warnings.warn(
+                f"No valid paired samples at perturbation {perturbation}; "
+                "the disagreement is NaN.",
+                RuntimeWarning,
+            )
+    ax.plot(perturbations, distances, color="k")
+    ax.set_xlabel(f"Perturbation to {nice_parameter_names[parameter]} ({math_names[parameter]})")
+    ax.set_ylabel("Difference from observed order")
+    return distances
+
+
 def plot_phase_diagrams_from_chains(
     axes,
     sources: FitSourceSet,
@@ -5536,7 +5697,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--font_size",
         type=int,
-        default=16,
+        default=8,
         help="Figures font size.",
     )
     parser.add_argument(
@@ -5605,15 +5766,18 @@ if __name__ == "__main__":
         from Parameters.census_population import AGE_GROUP_NAMES_sac as AGE_GROUP_NAMES
         from Parameters.census_population import AGE_GROUPS_MISTRY_sac as AGE_GROUPS
         from Parameters.census_population import MISTRY_AGE_POP_sac as CENSUS_AGE_POP
+        from Parameters.census_population import AGING_RATE_sac as AGING_RATE
     elif "sac" in option1:
         from Parameters.census_population import AGE_GROUP_NAMES_sac as AGE_GROUP_NAMES
         from Parameters.census_population import AGE_GROUPS_sac as AGE_GROUPS
         from Parameters.census_population import CENSUS_AGE_POP_sac as CENSUS_AGE_POP
+        from Parameters.census_population import AGING_RATE_sac as AGING_RATE
     else:
         from Parameters.census_population import (
             AGE_GROUP_NAMES,
             AGE_GROUPS,
             CENSUS_AGE_POP,
+            AGING_RATE,
         )
     CONTACT_MATRIX = jnp.asarray(
         pd.read_csv(
@@ -5682,10 +5846,10 @@ if __name__ == "__main__":
     seeds = [source.seed for source in sources]
     pruners = [source.prune for source in sources]
 
-    fig, ax = plot_stochastic_fits(
-        sources, POINTS, STATE0, n_simulations=400, colors=colors
-    )
-    plt.savefig("Figures/test_stochastic.png")
+    # fig, ax = plot_stochastic_fits(
+    #     sources, POINTS, STATE0, n_simulations=400, colors=colors
+    # )
+    # plt.savefig("Figures/test_stochastic.png")
     # # walkers = [32, 34, 34, 34, 32, 32]
     # print_infection_table(
     #     sources, POINTS, STATE0, n_samples=args.n_samples, random_seed=args.seed
@@ -6301,62 +6465,13 @@ if __name__ == "__main__":
     # # plt.tight_layout()
     # # plt.savefig(f"Figures/phase_diagrams_{lockdown}_age.pdf", dpi=300)
 
-    # # #### perturbation analysis
-    # # from likelihood import run_simulation
-    # # perturbations = np.linspace(0,1,30)*0.5
-    # # PERIOD = pd.date_range(start=pd.to_datetime('2015-07-04'), end=pd.to_datetime('2025-05-01'), freq='MS')
-    # # POINTS = np.array(date_to_t(PERIOD))
-    # # anchor_t = date_to_t(pd.to_datetime("2020-01-01")) - start_idx
-    # # anchor_idx = int(np.searchsorted(POINTS, anchor_t, side='right'))-1
-    # # print(anchor_idx)
-    # # from sim_grid import suppression_duration_single_series
-
-    # # samples_per_step = 5000
-
-    # # durations = np.zeros((len(pathogens), len(perturbations), samples_per_step))
-
-    # # for pi, perturbation in enumerate(perturbations):
-    # #     print(pi)
-    # #     random_perturbation = np.random.normal(1, perturbation, size=samples_per_step)
-    # #     for pathogen, seed, option2, prune in zip(pathogens, seeds, option2s, pruners):
-    # #         _, _, _, p_time_to_obs, _ = pathogen_parameters(pathogen, import_multiplier=1e-9, incidence_data=False, hosp=True, NAG=NAG, dedup=True)
-    # #         chain = load_mcmc_chain(pathogen, seed, lockdown, option1, option2, just_chain=True, prune=prune, prefix="")
-    # #         x_samples = jnp.asarray(chain[np.random.choice(chain.shape[0], size=samples_per_step, replace=False), :])
-    # #         r1_idx = 6 + ("RSV" not in pathogen) + ("Influenza" not in pathogen)
-    # #         r1 = x_samples[:, r1_idx]
-    # #         x_samples = x_samples.at[:, r1_idx].set(r1 * random_perturbation)
-    # #         def suppression_duration_for_pathogen(x):
-    # #             params = x_to_params(x, pathogen, lockdown, option1, option2, NAG=NAG)
-    # #             solution = run_simulation(params, STATE0, int(POINTS[-1]), POINTS, NAG=NAG)
-    # #             values = solution.ys.T
-    # #             trajectory = jnp.diff(values[-NAG:,:], axis=1).T
-    # #             obs_summed_age = trajectory.sum(axis=1)
-    # #             duration = suppression_duration_single_series(obs_summed_age, anchor_idx)
-    # #             return jnp.where(jnp.isnan(duration), 0, duration)
-    # #         durations[pathogens.index(pathogen), pi, :] = jax.jit(jax.vmap(suppression_duration_for_pathogen))(x_samples)
-    # # # for each sample and perturbation, find the order of the durations
-    # # durations_ordinal = np.argsort(durations, axis=0)
-    # # canonical_order = np.array([3,2,0,1,4,5])
-    # # # measure distance from canonical order for each perturbation
-    # # distances = np.mean(durations_ordinal != canonical_order[:, None, None], axis=(0,2))
-    # # # plot distance against perturbation
-    # # fig, ax = plt.subplots(figsize=(3.5, 3.5), layout="constrained")
-    # # ax.plot(perturbations, distances, color='k')
-    # # ax.set_xlabel("Perturbation to r1")
-    # # ax.set_ylabel("Difference from canonical order")
-    # # plt.savefig(f"Figures/suppression_duration_order_sensitivity_r1_correlated.png", dpi=300)
-    # # distances_f1 = np.genfromtxt("Data/Processed/saved_f1_random_perturbation_distances.csv")
-    # # distances_seas = np.genfromtxt("Data/Processed/saved_season_random_perturbation_distances.csv")
-    # # fig, ax = plt.subplots(1,2,figsize=(6.5, 3), layout="constrained", sharey=True)
-    # # x = 1 + np.linspace(0,1,30)*0.5
-    # # ax[1].plot(x, distances_f1, color='k')
-    # # ax[1].set_xlabel("Perturbation to NPI sensitivity ($f$)")
-    # # ax[1].set_ylabel("Difference from observed order")
-    # # x = 1 + np.linspace(0,1,100)*0.5
-    # # ax[0].plot(x, distances_seas, color='k')
-    # # ax[0].set_xlabel("Perturbation to seasonal forcing amplitude ($A$)")
-    # # ax[0].set_ylabel("Difference from observed order")
-    # # plt.savefig(f"Figures/suppression_duration_order_sensitivity_r1_seas.png", dpi=300)
+    # # Perturb one fitted parameter across all sources.
+    monthly_points = np.asarray(date_to_t(pd.date_range("2015-07-04", "2025-05-01", freq="MS")))
+    fig, ax = plt.subplots(figsize=(3.5, 3.5), layout="constrained")
+    plot_suppression_order_sensitivity(
+        ax, sources, monthly_points, STATE0, "OFFSET", NAG=NAG, n_samples=400,
+    )
+    fig.savefig("Figures/suppression_duration_order_sensitivity_phase.png", dpi=300)
 
     # #### correlation matrix difference figure
     # fig, axes = plt.subplots(2, 3, figsize=(10, 4.5), layout="constrained", sharex=False, sharey=False)
