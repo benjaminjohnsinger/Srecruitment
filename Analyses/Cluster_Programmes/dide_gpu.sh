@@ -1,10 +1,10 @@
 #!/bin/bash
-#SBATCH --job-name=fluplus
+#SBATCH --job-name=flumore
 #SBATCH --gres=gpu:nvidia_l40s:1
 #SBATCH --time=24:00:00
 
 # Array job specifications:
-#SBATCH --array=0-5
+#SBATCH --array=0-9
 #SBATCH --output=%x_%A_%a.out
 #SBATCH --error=%x_%A_%a.err
 
@@ -18,12 +18,16 @@ source ~/Srecruitment/jax_env/bin/activate
 
 #   pathogen          seed   max_age  fix_age
 jobs=(
-    "InfluenzaA       261209 0.04 None"
-    "InfluenzaB       261209 0.04 None"
-    "InfluenzaA       261209 0.037 None"
-    "InfluenzaB       261209 0.037 None"
-    "InfluenzaA       261209 0.045 None"
-    "InfluenzaB       261209 0.045 None"
+    "InfluenzaA       261209 0.036 None"
+    "InfluenzaB       261209 0.036 None"
+    "InfluenzaA       261209 0.05 None"
+    "InfluenzaB       261209 0.05 None"
+    "InfluenzaA       261209 0.038 None"
+    "InfluenzaB       261209 0.038 None"
+    "InfluenzaA       261209 0.042 None"
+    "InfluenzaB       261209 0.042 None"
+    "InfluenzaA       261209 0.047 None"
+    "InfluenzaB       261209 0.047 None"
 )
 
 control_args=(
