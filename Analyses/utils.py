@@ -241,485 +241,80 @@ def pathogen_parameters(
     ARRIVALS = jnp.asarray(
         np.genfromtxt("Data/Processed/arrivals_daily.csv", delimiter=",")
     )
-    if "RSV" in pathogen:
-        REC_UP = jnp.array([1 / 4.9, 1 / 4.1, 0.0])
-        REC_SAME = jnp.array([0.0, 0.0, 1 / 4.1])
-        IMPORT_STRENGTH = (
-            import_multiplier
-            * ARRIVALS
-            * jnp.asarray(
-                np.genfromtxt("Data/Processed/RSV_positivity_daily.csv", delimiter=",")
-            )
-        )
-        p_time_to_obs = jnp.asarray(
-            pd.read_csv(
-                "Data/Processed/RSV_incubation_admittance_distribution.csv",
-                delimiter=",",
-                header=None,
-            ).values
-        )
-        if incidence_data:
-            if incidence_data == "Old":
-                data = jnp.asarray(
-                    pd.read_csv(
-                        "Data/Processed/KPSC_unsalvage_panel_positive_RSV_matched_noncovid_ARI_hospitalizations_proportional_incidence.csv",
-                        index_col=0,
-                    ).values
-                )
-            elif incidence_data == "orig":
-                data = jnp.asarray(
-                    pd.read_csv(
-                        "Data/Processed/KPSC_ARI_RSV_incidence_age_daily.csv",
-                        index_col=0,
-                    )
-                )
-            elif smoothed:
-                data = jnp.asarray(
-                    pd.read_csv(
-                        "Data/Processed/KPSC_panel_proportion_positive_ARI_nonCOVID_RSV_incidence_age"
-                        + ["", "_hosp"][hosp]
-                        + "_daily_smoothed.csv",
-                        index_col=0,
-                    ).values
-                )
-            else:
-                data = jnp.asarray(
-                    pd.read_csv(
-                        "Data/Processed/KPSC_panel_proportion_positive_ARI_nonCOVID_RSV_incidence_age"
-                        + ["", "_hosp"][hosp]
-                        + "_daily.csv",
-                        index_col=0,
-                    ).values
-                )
-        elif not improved_covid_exclusion and not skip_incidence:
-            positives = jnp.asarray(
-                pd.read_csv(
-                    "Data/Processed/KPSC_panel_RSV_positive_counts"
-                    + ["", "_hospday"][hosp]
-                    + ["", "_split"][NAG > 7]
-                    + ["", "_sac"][sac]
-                    + ["", "_dedup"][dedup]
-                    + ["", "_dpx"][dpx]
-                    + ".csv",
-                    header=None,
-                ).values
-            )
-            total_tests = jnp.asarray(
-                pd.read_csv(
-                    "Data/Processed/KPSC_panel_RSV_total_counts"
-                    + ["", "_hospday"][hosp]
-                    + ["", "_split"][NAG > 7]
-                    + ["", "_sac"][sac]
-                    + ["", "_dedup"][dedup]
-                    + ["", "_dpx"][dpx]
-                    + ".csv",
-                    header=None,
-                ).values
-            )
-    elif "InfluenzaA" in pathogen:
-        REC_UP = jnp.array([1 / 3.0, 1 / 3.0, 0.0])
-        REC_SAME = jnp.array([0.0, 0.0, 1 / 3.0])
+    # Matching is ordered because pathogen names may contain multiple labels.
+    pathogen_specs = (
+        ("RSV", "RSV", "RSV", (4.9, 4.1)),
+        ("InfluenzaA", "InfluenzaA", "Influenza_A", (3.0, 3.0)),
+        ("InfluenzaB", "InfluenzaB", "Influenza_B", (3.0, 3.0)),
+        ("Parainfluenza3", "Parainfluenza3", "Influenza_A", (3.0, 3.0)),
+        ("Adenovirus", "Adenovirus", "Influenza_A", (3.0, 3.0)),
+        ("Metapneumovirus", "Metapneumovirus", "RSV", (4.9, 4.1)),
+        ("test", "Metapneumovirus", "Influenza_A", (3.0, 3.0)),
+    )
+    for name, positivity_name, delay_name, rec_periods in pathogen_specs:
+        if name not in pathogen:
+            continue
+        REC_UP = jnp.array([1 / rec_periods[0], 1 / rec_periods[1], 0.0])
+        REC_SAME = jnp.array([0.0, 0.0, 1 / rec_periods[1]])
         IMPORT_STRENGTH = (
             import_multiplier
             * ARRIVALS
             * jnp.asarray(
                 np.genfromtxt(
-                    "Data/Processed/InfluenzaA_positivity_daily.csv", delimiter=","
+                    f"Data/Processed/{positivity_name}_positivity_daily.csv",
+                    delimiter=",",
                 )
             )
         )
         p_time_to_obs = jnp.asarray(
             pd.read_csv(
-                "Data/Processed/Influenza_A_incubation_admittance_distribution.csv",
+                f"Data/Processed/{delay_name}_incubation_admittance_distribution.csv",
                 delimiter=",",
                 header=None,
             ).values
         )
-        if incidence_data:
-            if incidence_data == "Old":
-                data = jnp.asarray(
-                    pd.read_csv(
-                        "Data/Processed/KPSC_unsalvage_panel_positive_InfluenzaA_matched_noncovid_ARI_hospitalizations_proportional_incidence.csv",
-                        index_col=0,
-                    ).values
-                )
-            elif incidence_data == "orig":
-                data = jnp.asarray(
-                    pd.read_csv(
-                        "Data/Processed/KPSC_ARI_InfluenzaA_incidence_age_daily.csv",
-                        index_col=0,
+        if name != "test":
+            if incidence_data:
+                if incidence_data == "Old":
+                    incidence_file = (
+                        f"KPSC_unsalvage_panel_positive_{name}_matched_noncovid_ARI_"
+                        "hospitalizations_proportional_incidence.csv"
                     )
-                )
-            elif smoothed:
-                data = jnp.asarray(
-                    pd.read_csv(
-                        "Data/Processed/KPSC_panel_proportion_positive_ARI_nonCOVID_InfluenzaA_incidence_age"
+                    use_dataframe = False
+                elif incidence_data == "orig":
+                    incidence_file = f"KPSC_ARI_{name}_incidence_age_daily.csv"
+                    use_dataframe = True
+                else:
+                    smoothing_suffix = "_smoothed" if smoothed else ""
+                    incidence_file = (
+                        f"KPSC_panel_proportion_positive_ARI_nonCOVID_{name}_incidence_age"
                         + ["", "_hosp"][hosp]
-                        + "_daily_smoothed.csv",
-                        index_col=0,
-                    ).values
-                )
-            else:
-                data = jnp.asarray(
-                    pd.read_csv(
-                        "Data/Processed/KPSC_panel_proportion_positive_ARI_nonCOVID_InfluenzaA_incidence_age"
-                        + ["", "_hosp"][hosp]
-                        + "_daily.csv",
-                        index_col=0,
-                    ).values
-                )
-        elif not improved_covid_exclusion and not skip_incidence:
-            positives = jnp.asarray(
-                pd.read_csv(
-                    "Data/Processed/KPSC_panel_InfluenzaA_positive_counts"
-                    + ["", "_hospday"][hosp]
-                    + ["", "_split"][NAG > 7]
-                    + ["", "_sac"][sac]
-                    + ["", "_dedup"][dedup]
-                    + ["", "_dpx"][dpx]
-                    + ".csv",
-                    header=None,
-                ).values
-            )
-            total_tests = jnp.asarray(
-                pd.read_csv(
-                    "Data/Processed/KPSC_panel_InfluenzaA_total_counts"
-                    + ["", "_hospday"][hosp]
-                    + ["", "_split"][NAG > 7]
-                    + ["", "_sac"][sac]
-                    + ["", "_dedup"][dedup]
-                    + ["", "_dpx"][dpx]
-                    + ".csv",
-                    header=None,
-                ).values
-            )
-    elif "InfluenzaB" in pathogen:
-        REC_UP = jnp.array([1 / 3.0, 1 / 3.0, 0.0])
-        REC_SAME = jnp.array([0.0, 0.0, 1 / 3.0])
-        IMPORT_STRENGTH = (
-            import_multiplier
-            * ARRIVALS
-            * jnp.asarray(
-                np.genfromtxt(
-                    "Data/Processed/InfluenzaB_positivity_daily.csv", delimiter=","
-                )
-            )
-        )
-        p_time_to_obs = jnp.asarray(
-            pd.read_csv(
-                "Data/Processed/Influenza_B_incubation_admittance_distribution.csv",
-                delimiter=",",
-                header=None,
-            ).values
-        )
-        if incidence_data:
-            if incidence_data == "Old":
-                data = jnp.asarray(
-                    pd.read_csv(
-                        "Data/Processed/KPSC_unsalvage_panel_positive_InfluenzaB_matched_noncovid_ARI_hospitalizations_proportional_incidence.csv",
-                        index_col=0,
-                    ).values
-                )
-            elif incidence_data == "orig":
-                data = jnp.asarray(
-                    pd.read_csv(
-                        "Data/Processed/KPSC_ARI_InfluenzaB_incidence_age_daily.csv",
-                        index_col=0,
+                        + "_daily"
+                        + smoothing_suffix
+                        + ".csv"
                     )
-                )
-            elif smoothed:
-                data = jnp.asarray(
-                    pd.read_csv(
-                        "Data/Processed/KPSC_panel_proportion_positive_ARI_nonCOVID_InfluenzaB_incidence_age"
-                        + ["", "_hosp"][hosp]
-                        + "_daily_smoothed.csv",
-                        index_col=0,
-                    ).values
-                )
-            else:
-                data = jnp.asarray(
-                    pd.read_csv(
-                        "Data/Processed/KPSC_panel_proportion_positive_ARI_nonCOVID_InfluenzaB_incidence_age"
-                        + ["", "_hosp"][hosp]
-                        + "_daily.csv",
-                        index_col=0,
-                    ).values
-                )
-        elif not improved_covid_exclusion and not skip_incidence:
-            positives = jnp.asarray(
-                pd.read_csv(
-                    "Data/Processed/KPSC_panel_InfluenzaB_positive_counts"
-                    + ["", "_hospday"][hosp]
+                    use_dataframe = False
+                incidence = pd.read_csv(f"Data/Processed/{incidence_file}", index_col=0)
+                data = jnp.asarray(incidence if use_dataframe else incidence.values)
+            elif not improved_covid_exclusion and not skip_incidence:
+                suffix = (
+                    ["", "_hospday"][hosp]
                     + ["", "_split"][NAG > 7]
                     + ["", "_sac"][sac]
                     + ["", "_dedup"][dedup]
                     + ["", "_dpx"][dpx]
-                    + ".csv",
-                    header=None,
-                ).values
-            )
-            total_tests = jnp.asarray(
-                pd.read_csv(
-                    "Data/Processed/KPSC_panel_InfluenzaB_total_counts"
-                    + ["", "_hospday"][hosp]
-                    + ["", "_split"][NAG > 7]
-                    + ["", "_sac"][sac]
-                    + ["", "_dedup"][dedup]
-                    + ["", "_dpx"][dpx]
-                    + ".csv",
-                    header=None,
-                ).values
-            )
-    elif "Parainfluenza3" in pathogen:
-        REC_UP = jnp.array([1 / 3.0, 1 / 3.0, 0.0])
-        REC_SAME = jnp.array([0.0, 0.0, 1 / 3.0])
-        IMPORT_STRENGTH = (
-            import_multiplier
-            * ARRIVALS
-            * jnp.asarray(
-                np.genfromtxt(
-                    "Data/Processed/Parainfluenza3_positivity_daily.csv", delimiter=","
+                    + ".csv"
                 )
-            )
-        )
-        p_time_to_obs = jnp.asarray(
-            pd.read_csv(
-                "Data/Processed/Influenza_A_incubation_admittance_distribution.csv",
-                delimiter=",",
-                header=None,
-            ).values
-        )
-        if incidence_data:
-            if incidence_data == "Old":
-                data = jnp.asarray(
-                    pd.read_csv(
-                        "Data/Processed/KPSC_unsalvage_panel_positive_Parainfluenza3_matched_noncovid_ARI_hospitalizations_proportional_incidence.csv",
-                        index_col=0,
-                    ).values
-                )
-            elif incidence_data == "orig":
-                data = jnp.asarray(
-                    pd.read_csv(
-                        "Data/Processed/KPSC_ARI_Parainfluenza3_incidence_age_daily.csv",
-                        index_col=0,
+                positives, total_tests = (
+                    jnp.asarray(
+                        pd.read_csv(
+                            f"Data/Processed/KPSC_panel_{name}_{count}_counts{suffix}",
+                            header=None,
+                        ).values
                     )
+                    for count in ("positive", "total")
                 )
-            elif smoothed:
-                data = jnp.asarray(
-                    pd.read_csv(
-                        "Data/Processed/KPSC_panel_proportion_positive_ARI_nonCOVID_Parainfluenza3_incidence_age"
-                        + ["", "_hosp"][hosp]
-                        + "_daily_smoothed.csv",
-                        index_col=0,
-                    ).values
-                )
-            else:
-                data = jnp.asarray(
-                    pd.read_csv(
-                        "Data/Processed/KPSC_panel_proportion_positive_ARI_nonCOVID_Parainfluenza3_incidence_age"
-                        + ["", "_hosp"][hosp]
-                        + "_daily.csv",
-                        index_col=0,
-                    ).values
-                )
-        elif not improved_covid_exclusion and not skip_incidence:
-            positives = jnp.asarray(
-                pd.read_csv(
-                    "Data/Processed/KPSC_panel_Parainfluenza3_positive_counts"
-                    + ["", "_hospday"][hosp]
-                    + ["", "_split"][NAG > 7]
-                    + ["", "_sac"][sac]
-                    + ["", "_dedup"][dedup]
-                    + ["", "_dpx"][dpx]
-                    + ".csv",
-                    header=None,
-                ).values
-            )
-            total_tests = jnp.asarray(
-                pd.read_csv(
-                    "Data/Processed/KPSC_panel_Parainfluenza3_total_counts"
-                    + ["", "_hospday"][hosp]
-                    + ["", "_split"][NAG > 7]
-                    + ["", "_sac"][sac]
-                    + ["", "_dedup"][dedup]
-                    + ["", "_dpx"][dpx]
-                    + ".csv",
-                    header=None,
-                ).values
-            )
-    elif "Adenovirus" in pathogen:
-        REC_UP = jnp.array([1 / 3.0, 1 / 3.0, 0.0])
-        REC_SAME = jnp.array([0.0, 0.0, 1 / 3.0])
-        IMPORT_STRENGTH = (
-            import_multiplier
-            * ARRIVALS
-            * jnp.asarray(
-                np.genfromtxt(
-                    "Data/Processed/Adenovirus_positivity_daily.csv", delimiter=","
-                )
-            )
-        )
-        p_time_to_obs = jnp.asarray(
-            pd.read_csv(
-                "Data/Processed/Influenza_A_incubation_admittance_distribution.csv",
-                delimiter=",",
-                header=None,
-            ).values
-        )
-        if incidence_data:
-            if incidence_data == "Old":
-                data = jnp.asarray(
-                    pd.read_csv(
-                        "Data/Processed/KPSC_unsalvage_panel_positive_Adenovirus_matched_noncovid_ARI_hospitalizations_proportional_incidence.csv",
-                        index_col=0,
-                    ).values
-                )
-            elif incidence_data == "orig":
-                data = jnp.asarray(
-                    pd.read_csv(
-                        "Data/Processed/KPSC_ARI_Adenovirus_incidence_age_daily.csv",
-                        index_col=0,
-                    )
-                )
-            elif smoothed:
-                data = jnp.asarray(
-                    pd.read_csv(
-                        "Data/Processed/KPSC_panel_proportion_positive_ARI_nonCOVID_Adenovirus_incidence_age"
-                        + ["", "_hosp"][hosp]
-                        + "_daily_smoothed.csv",
-                        index_col=0,
-                    ).values
-                )
-            else:
-                data = jnp.asarray(
-                    pd.read_csv(
-                        "Data/Processed/KPSC_panel_proportion_positive_ARI_nonCOVID_Adenovirus_incidence_age"
-                        + ["", "_hosp"][hosp]
-                        + "_daily.csv",
-                        index_col=0,
-                    ).values
-                )
-        elif not improved_covid_exclusion and not skip_incidence:
-            positives = jnp.asarray(
-                pd.read_csv(
-                    "Data/Processed/KPSC_panel_Adenovirus_positive_counts"
-                    + ["", "_hospday"][hosp]
-                    + ["", "_split"][NAG > 7]
-                    + ["", "_sac"][sac]
-                    + ["", "_dedup"][dedup]
-                    + ["", "_dpx"][dpx]
-                    + ".csv",
-                    header=None,
-                ).values
-            )
-            total_tests = jnp.asarray(
-                pd.read_csv(
-                    "Data/Processed/KPSC_panel_Adenovirus_total_counts"
-                    + ["", "_hospday"][hosp]
-                    + ["", "_split"][NAG > 7]
-                    + ["", "_sac"][sac]
-                    + ["", "_dedup"][dedup]
-                    + ["", "_dpx"][dpx]
-                    + ".csv",
-                    header=None,
-                ).values
-            )
-    elif "Metapneumovirus" in pathogen:
-        REC_UP = np.array([1 / 4.9, 1 / 4.1, 0.0])  # based on RSV - Okiro 2010
-        REC_SAME = np.array([0.0, 0.0, 1 / 4.1])  # based on RSV - Okiro 2010
-        IMPORT_STRENGTH = (
-            import_multiplier
-            * ARRIVALS
-            * jnp.asarray(
-                np.genfromtxt(
-                    "Data/Processed/Metapneumovirus_positivity_daily.csv", delimiter=","
-                )
-            )
-        )
-        p_time_to_obs = jnp.asarray(
-            pd.read_csv(
-                "Data/Processed/RSV_incubation_admittance_distribution.csv",
-                delimiter=",",
-                header=None,
-            ).values
-        )
-        if incidence_data:
-            if incidence_data == "Old":
-                data = jnp.asarray(
-                    pd.read_csv(
-                        "Data/Processed/KPSC_unsalvage_panel_positive_Metapneumovirus_matched_noncovid_ARI_hospitalizations_proportional_incidence.csv",
-                        index_col=0,
-                    ).values
-                )
-            elif incidence_data == "orig":
-                data = jnp.asarray(
-                    pd.read_csv(
-                        "Data/Processed/KPSC_ARI_Metapneumovirus_incidence_age_daily.csv",
-                        index_col=0,
-                    )
-                )
-            elif smoothed:
-                data = jnp.asarray(
-                    pd.read_csv(
-                        "Data/Processed/KPSC_panel_proportion_positive_ARI_nonCOVID_Metapneumovirus_incidence_age"
-                        + ["", "_hosp"][hosp]
-                        + "_daily_smoothed.csv",
-                        index_col=0,
-                    ).values
-                )
-            else:
-                data = jnp.asarray(
-                    pd.read_csv(
-                        "Data/Processed/KPSC_panel_proportion_positive_ARI_nonCOVID_Metapneumovirus_incidence_age"
-                        + ["", "_hosp"][hosp]
-                        + "_daily.csv",
-                        index_col=0,
-                    ).values
-                )
-        elif not improved_covid_exclusion and not skip_incidence:
-            positives = jnp.asarray(
-                pd.read_csv(
-                    "Data/Processed/KPSC_panel_Metapneumovirus_positive_counts"
-                    + ["", "_hospday"][hosp]
-                    + ["", "_split"][NAG > 7]
-                    + ["", "_sac"][sac]
-                    + ["", "_dedup"][dedup]
-                    + ["", "_dpx"][dpx]
-                    + ".csv",
-                    header=None,
-                ).values
-            )
-            total_tests = jnp.asarray(
-                pd.read_csv(
-                    "Data/Processed/KPSC_panel_Metapneumovirus_total_counts"
-                    + ["", "_hospday"][hosp]
-                    + ["", "_split"][NAG > 7]
-                    + ["", "_sac"][sac]
-                    + ["", "_dedup"][dedup]
-                    + ["", "_dpx"][dpx]
-                    + ".csv",
-                    header=None,
-                ).values
-            )
-    elif "test" in pathogen:
-        REC_UP = jnp.array([1 / 3.0, 1 / 3.0, 0.0])
-        REC_SAME = jnp.array([0.0, 0.0, 1 / 3.0])
-        IMPORT_STRENGTH = (
-            import_multiplier
-            * ARRIVALS
-            * jnp.asarray(
-                np.genfromtxt(
-                    "Data/Processed/Metapneumovirus_positivity_daily.csv", delimiter=","
-                )
-            )
-        )
-        p_time_to_obs = jnp.asarray(
-            pd.read_csv(
-                "Data/Processed/Influenza_A_incubation_admittance_distribution.csv",
-                delimiter=",",
-                header=None,
-            ).values
-        )
+        break
     if skip_incidence:
         return REC_UP, REC_SAME, IMPORT_STRENGTH, p_time_to_obs
     if improved_covid_exclusion:
