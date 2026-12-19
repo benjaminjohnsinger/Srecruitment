@@ -25,6 +25,7 @@ def deltas(t, state, args):
     REC_UP = params.rec_up
     REC_SAME = params.rec_same
     IMPORT_STRENGTH = params.import_strength
+    OBS_MULTIPLIER = params.obs_multiplier
     NAG = AGING_RATE.shape[0]
     N_S = S_REL.shape[0]
     delta = jnp.zeros((2 * N_S + 1, NAG))
@@ -89,7 +90,8 @@ def deltas(t, state, args):
     delta = delta.at[0 : 2 * (N_S - 1) : 2, :].add(-vaxxers)
     delta = delta.at[2 * N_S - 2, :].add(jnp.sum(vaxxers, axis=0))
     # observations
-    observed_new_incidence = P_OBS[:, None] * OBS_AGE[None, :] * new_infections
+    obs_multiplier = interp_fn(t, FULL_POINTS, OBS_MULTIPLIER)
+    observed_new_incidence = P_OBS[:, None] * OBS_AGE[None, :] * obs_multiplier[None, :] * new_infections
     delta = delta.at[-1, :].add(jnp.sum(observed_new_incidence, axis=0))
     # concatenate maternal immunity delta to flattened delta
     overall_delta = jnp.concatenate((jnp.array([delta_maternal]), delta.flatten()))

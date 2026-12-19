@@ -21,7 +21,7 @@ class FakeOpt:
 @jax.tree_util.register_pytree_node_class
 @dataclass
 class ModelParameters:
-    """Model inputs; obs_multiplier is currently a neutral, unused time series."""
+    """Model inputs, including a time- or age-specific observation multiplier."""
 
     full_points: jax.Array | np.ndarray
     aging_rate: jax.Array | np.ndarray
@@ -333,7 +333,7 @@ def pathogen_parameters(
 # @partial(jax.jit, static_argnames=['pathogen','lockdown','option1','option2'])
 
 # jax-safe importations for x_to_params
-from new_vax import flu_eff_vax_rate, rsv_eff_vax_rate, rsv_maternal_immunity
+from new_vax import flu_eff_vax_rate, rsv_eff_vax_rate, rsv_maternal_immunity, flu_eff_coverage
 from Parameters.times_and_contacts import FF as defaultFF
 from Parameters.times_and_contacts import TT as defaultTT
 
@@ -368,8 +368,10 @@ def x_to_params(
         if control.fixed_age_index is not None and control.fixed_age_index >= NAG:
             raise ValueError("fixed_age_index must be less than NAG")
         pathogen, lockdown, option1, option2 = control.legacy_options()
+        disease_only_vax = control.disease_only_vax
     else:
         pathogen = control
+        disease_only_vax = "dov" in option1
     true_NAG = 7
     if "months" in option1:
         NAG = true_NAG = 65
@@ -499,6 +501,7 @@ def x_to_params(
 
     BIRTH_RATE = match_full_period(BIRTH_RATE)
     IMPORT_STRENGTH = match_full_period(IMPORT_STRENGTH)
+    OBS_MULTIPLIER = jnp.ones((FULL_POINTS.shape[0], NAG))
 
     n = 0
     if pathogen == "sim":
@@ -983,9 +986,40 @@ def x_to_params(
     else:
         true_OBS_AGE = OBS_AGE
     if ("Influenza" in pathogen) and ("nvax" not in option1):
-        if control.disease_only_vax:
+        if disease_only_vax:
             VAX_RATE = jnp.zeros((FULL_POINTS.shape[0], NAG))
-            # OBS_MULTIPLIER = 
+            effective_coverage = flu_eff_coverage(FULL_POINTS)
+            if true_NAG == 8:
+                effective_coverage = jnp.concatenate(
+                    (
+                        effective_coverage[:, :5],
+                        jnp.tile(effective_coverage[:, 4:5], (1, NAG - 7)),
+                        effective_coverage[:, 5:],
+                    ),
+                    axis=1,
+                )
+            elif true_NAG == 65:
+                effective_coverage = jnp.concatenate(
+                    (
+                        jnp.tile(effective_coverage[:, 0:1], (1, 3)),
+                        jnp.tile(effective_coverage[:, 1:2], (1, 9)),
+                        jnp.tile(effective_coverage[:, 2:3], (1, 12 * 4)),
+                        effective_coverage[:, 3:5],
+                        effective_coverage[:, 4:5],
+                        effective_coverage[:, 5:],
+                    ),
+                    axis=1,
+                )
+            elif "sac" in option1:
+                effective_coverage = jnp.concatenate(
+                    (
+                        effective_coverage[:, :3],
+                        effective_coverage[:, 4:5],
+                        effective_coverage[:, 4:],
+                    ),
+                    axis=1,
+                )
+            OBS_MULTIPLIER = 1 - effective_coverage
         else:
             protection_param = S_REL * P_OBS
             max_eff = (protection_param[-2] - protection_param[-1]) / protection_param[-2]
@@ -1150,7 +1184,7 @@ def x_to_params(
         rec_up=REC_UP,
         rec_same=REC_SAME,
         import_strength=IMPORT_STRENGTH,
-        obs_multiplier=jnp.ones_like(FULL_POINTS),
+        obs_multiplier=OBS_MULTIPLIER,
     )
 
     if print_params:

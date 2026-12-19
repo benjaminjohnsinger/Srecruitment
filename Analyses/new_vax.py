@@ -57,6 +57,50 @@ EFF_IDX = jnp.array(
 )
 
 
+@cache
+def flu_coverage_arrays():
+    coverage_df = pd.read_csv(
+        "Data/Processed/cumulative_proportion_vaccinated_by_date_flu.csv",
+        parse_dates=["month_start"],
+    )
+    coverage_df.loc[:, "time"] = (
+        coverage_df["month_start"] - pd.to_datetime("1970-01-01")
+    ).dt.days
+    coverage_pivot = coverage_df.pivot(
+        index="time",
+        columns="age_category",
+        values="cumulative_proportion_vaccinated",
+    ).reindex(columns=AGE_GROUP_NAMES)
+    with jax.ensure_compile_time_eval():
+        coverage_idx = jnp.array(coverage_pivot.index.to_numpy())
+        coverage_values = jnp.array(coverage_pivot.values)
+    return coverage_idx, coverage_values
+
+
+def flu_eff_coverage(t_arr):
+    coverage_idx, coverage_values = flu_coverage_arrays()
+    t_arr = jnp.asarray(t_arr)
+
+    coverage_lookup_time = jnp.where(
+        t_arr < coverage_idx[0],
+        coverage_idx[0] + (t_arr - coverage_idx[0]) % 365,
+        t_arr,
+    )
+    coverage_lookup_time = jnp.where(
+        t_arr > coverage_idx[-1],
+        EFF_IDX[-2] + (t_arr - EFF_IDX[-2]) % 365,
+        coverage_lookup_time,
+    )
+    coverage_indices = (
+        jnp.searchsorted(coverage_idx, coverage_lookup_time, side="right") - 1
+    )
+    coverage_indices = jnp.clip(coverage_indices, 0, len(coverage_idx) - 1)
+    eff_indices = jnp.searchsorted(EFF_IDX, t_arr, side="right") - 1
+    eff_indices = jnp.clip(eff_indices, 0, len(EFF) - 1)
+
+    return coverage_values[coverage_indices] * EFF[eff_indices][..., None]
+
+
 # # rate of vaccination in the KPSC population by month and age group
 # VAX_RATE_IDX, VAX_RATE_NP = get_jax_arrays_from_vax_csv('Data/Processed/Influenza_vaccination_rates_by_month_and_age_group.csv')
 @cache
@@ -195,6 +239,16 @@ def rsv_maternal_immunity(t_arr, lookup_correction=0):
 if __name__ == "__main__":
     # # Test the function and plot results
     FULL_POINTS = jnp.arange(0, 25000)  # Example time points
+    import matplotlib.pyplot as plt
+    eff_cov = flu_eff_coverage(FULL_POINTS)
+    print(eff_cov.shape)
+    hsv_colors = plt.cm.hsv(-0.02 + np.arange(7) / 7)
+    hsv_colors[3] = plt.cm.hsv((3 / 7) + 0.04)
+    for i in range(7):
+        plt.plot(FULL_POINTS, eff_cov[:, i], color=hsv_colors[i])
+    plt.savefig("Figures/flu_effective_coverage_test.png")
+
+if False:
     print(flu_eff_vax_rate(FULL_POINTS, max_eff=0.5, lookup_correction=1).shape)
     # S_REL = jnp.array([1, 0.3, 0.3*0.25])
     # P_OBS = jnp.array([1, 0.46, 0.31])
@@ -236,29 +290,29 @@ if __name__ == "__main__":
     plt.savefig("Figures/Influenza_effective_vaccination_rates_by_age_test261208.png")
 
 # ############## Processing vaccine/demographic data ###############
-demographics = pd.read_sas("Data/Raw/KPSC/demographics_20260128.sas7bdat", format="sas7bdat", encoding="utf-8")
+# demographics = pd.read_sas("Data/Raw/KPSC/demographics_20260128.sas7bdat", format="sas7bdat", encoding="utf-8")
 
-age_category_names = AGE_GROUP_NAMES
-age_categories = AGE_GROUPS
+# age_category_names = AGE_GROUP_NAMES
+# age_categories = AGE_GROUPS
 
-age_name_mapping = dict(zip(['<3mo', '3-12mo', '1-4y', '5-7y', '8-39y', '40-64y', '>=65y'], AGE_GROUP_NAMES))
+# age_name_mapping = dict(zip(['<3mo', '3-12mo', '1-4y', '5-7y', '8-39y', '40-64y', '>=65y'], AGE_GROUP_NAMES))
 
-demographics.loc[:,"age_category"] = demographics["age_category"].map(age_name_mapping)
+# demographics.loc[:,"age_category"] = demographics["age_category"].map(age_name_mapping)
 
-# # Adjust for turnover in youngest age groups due to births and aging
-# # This ignores immunity carrying over as groups age, which is valid because infants don't get vaccinated for flu, nirsevimab immunity is short-lived, and the actual RSV vaccines are mostly for older adults and have only been approved recently.
-def adjust_cumulative_for_turnover(group):
-    age_cat = group['age_category'].iloc[0]
-    turnover_rate = AGING_RATE[age_category_names.index(age_cat)]*30.44 # turnover rate per month
-    cumulative_prop = 0
-    cumulative_props = []
-    for _, row in group.iterrows():
-        # Decay previous cumulative proportion due to turnover
-        cumulative_prop *= (1 - turnover_rate)
-        # Add new vaccinations this month
-        cumulative_prop += row['proportion_vaccinated']
-        cumulative_props.append(cumulative_prop)
-    return pd.Series(cumulative_props, index=group.index)
+# # # Adjust for turnover in youngest age groups due to births and aging
+# # # This ignores immunity carrying over as groups age, which is valid because infants don't get vaccinated for flu, nirsevimab immunity is short-lived, and the actual RSV vaccines are mostly for older adults and have only been approved recently.
+# def adjust_cumulative_for_turnover(group):
+#     age_cat = group['age_category'].iloc[0]
+#     turnover_rate = AGING_RATE[age_category_names.index(age_cat)]*30.44 # turnover rate per month
+#     cumulative_prop = 0
+#     cumulative_props = []
+#     for _, row in group.iterrows():
+#         # Decay previous cumulative proportion due to turnover
+#         cumulative_prop *= (1 - turnover_rate)
+#         # Add new vaccinations this month
+#         cumulative_prop += row['proportion_vaccinated']
+#         cumulative_props.append(cumulative_prop)
+#     return pd.Series(cumulative_props, index=group.index)
 
 # ##### RSV VACCINATION RATES #####
 # # pivot table to get number vaccinated each month by age category
@@ -363,27 +417,27 @@ def adjust_cumulative_for_turnover(group):
 # plt.savefig("Figures/RSV_pregnant_vaccination_over_time.png")
 # plt.close()
 
-# ##### INFLUENZA VACCINATION RATES #####
-# similar process for influenza vaccination rates
-vax_by_month_age_flu = pd.pivot_table(demographics, values="n_count", index=["month_start", "age_category"], columns="flu_immune_fl", aggfunc="sum")
-# set nans to zero
-vax_by_month_age_flu = vax_by_month_age_flu.fillna(0)
-# calculate proportion vaccinated each month by age category
-vax_by_month_age_flu.loc[:,"proportion_vaccinated"] = vax_by_month_age_flu[1] / (vax_by_month_age_flu[0] + vax_by_month_age_flu[1])
-# reset index to make plotting easier
-vax_by_month_age_flu = vax_by_month_age_flu.reset_index()
-vax_by_month_age_flu.loc[:,"month_start"] = pd.to_datetime(vax_by_month_age_flu["month_start"], format="%Y-%m-%d")
-# Calculate the true vaccination rate for susceptibles
-vax_rate_by_month_age_flu = vax_by_month_age_flu.copy()
-vax_rate_by_month_age_flu.loc[:,"days_in_month"] = vax_rate_by_month_age_flu["month_start"].dt.daysinmonth
-# for influenza you only get vaccinated once per season, so sum the proportion vaccinated over each season to get the cumulative proportion vaccinated. new vaccines are released in august
-vax_rate_by_month_age_flu.loc[:,"season"] = vax_rate_by_month_age_flu["month_start"].dt.year
-vax_rate_by_month_age_flu.loc[vax_rate_by_month_age_flu["month_start"].dt.month < 8, "season"] -= 1
+# # ##### INFLUENZA VACCINATION RATES #####
+# # similar process for influenza vaccination rates
+# vax_by_month_age_flu = pd.pivot_table(demographics, values="n_count", index=["month_start", "age_category"], columns="flu_immune_fl", aggfunc="sum")
+# # set nans to zero
+# vax_by_month_age_flu = vax_by_month_age_flu.fillna(0)
+# # calculate proportion vaccinated each month by age category
+# vax_by_month_age_flu.loc[:,"proportion_vaccinated"] = vax_by_month_age_flu[1] / (vax_by_month_age_flu[0] + vax_by_month_age_flu[1])
+# # reset index to make plotting easier
+# vax_by_month_age_flu = vax_by_month_age_flu.reset_index()
+# vax_by_month_age_flu.loc[:,"month_start"] = pd.to_datetime(vax_by_month_age_flu["month_start"], format="%Y-%m-%d")
+# # Calculate the true vaccination rate for susceptibles
+# vax_rate_by_month_age_flu = vax_by_month_age_flu.copy()
+# vax_rate_by_month_age_flu.loc[:,"days_in_month"] = vax_rate_by_month_age_flu["month_start"].dt.daysinmonth
+# # for influenza you only get vaccinated once per season, so sum the proportion vaccinated over each season to get the cumulative proportion vaccinated. new vaccines are released in august
+# vax_rate_by_month_age_flu.loc[:,"season"] = vax_rate_by_month_age_flu["month_start"].dt.year
+# vax_rate_by_month_age_flu.loc[vax_rate_by_month_age_flu["month_start"].dt.month < 8, "season"] -= 1
 
-cumulative_result = vax_rate_by_month_age_flu.groupby(["age_category", "season"]).apply(adjust_cumulative_for_turnover)
-vax_rate_by_month_age_flu.loc[:,"cumulative_proportion_vaccinated"] = cumulative_result.droplevel([0,1]).reindex(vax_rate_by_month_age_flu.index)
-# save cumulative proportion vaccinated indexed by date to a CSV file
-vax_rate_by_month_age_flu[['month_start', "age_category", "cumulative_proportion_vaccinated"]].to_csv("Data/Processed/cumulative_proportion_vaccinated_by_date_flu.csv", index=False)
+# cumulative_result = vax_rate_by_month_age_flu.groupby(["age_category", "season"]).apply(adjust_cumulative_for_turnover)
+# vax_rate_by_month_age_flu.loc[:,"cumulative_proportion_vaccinated"] = cumulative_result.droplevel([0,1]).reindex(vax_rate_by_month_age_flu.index)
+# # save cumulative proportion vaccinated indexed by date to a CSV file
+# vax_rate_by_month_age_flu[['month_start', "age_category", "cumulative_proportion_vaccinated"]].to_csv("Data/Processed/cumulative_proportion_vaccinated_by_date_flu.csv", index=False)
 # print(vax_rate_by_month_age_flu[(vax_rate_by_month_age_flu["age_category"] == "1-4y") & (vax_rate_by_month_age_flu["season"] == 2016)])
 # # plot to check cumulative proportions look reasonable
 # fig, ax = plt.subplots(figsize=(10, 6))

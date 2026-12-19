@@ -4,7 +4,7 @@
 #SBATCH --time=24:00:00
 
 # Array job specifications:
-#SBATCH --array=0-9
+#SBATCH --array=0-7
 #SBATCH --output=%x_%A_%a.out
 #SBATCH --error=%x_%A_%a.err
 
@@ -16,21 +16,21 @@ echo $CUDA_VISIBLE_DEVICES
 
 source ~/Srecruitment/jax_env/bin/activate
 
-#   pathogen          seed   max_age  fix_age
+#   pathogen          seed   max_age fix_age
 jobs=(
-    "InfluenzaA       261209 0.036 None"
-    "InfluenzaB       261209 0.036 None"
-    "InfluenzaA       261209 0.05 None"
-    "InfluenzaB       261209 0.05 None"
-    "InfluenzaA       261209 0.038 None"
-    "InfluenzaB       261209 0.038 None"
-    "InfluenzaA       261209 0.042 None"
-    "InfluenzaB       261209 0.042 None"
-    "InfluenzaA       261209 0.047 None"
-    "InfluenzaB       261209 0.047 None"
+    "InfluenzaA       261219 0.02    None"
+    "InfluenzaB       261219 0.02    None"
+    "InfluenzaA       261219 0.03    None"
+    "InfluenzaB       261219 0.03    None"
+    "InfluenzaA       261219 0.04    None"
+    "InfluenzaB       261219 0.04    None"
+    "InfluenzaA       261219 0.05    None"
+    "InfluenzaB       261219 0.05    None"
 )
 
 control_args=(
+    --disease_only_vax True
+    --immunity_constraints False
     --lockdown_type Exponential
     --omicron_dip True
     --omicron_dip_floor 0.25
@@ -41,7 +41,6 @@ control_args=(
     --mistry_population True
     --vaccine_lookup_correction True
     --beta_binomial_overdispersion True
-    --immunity_constraints True
     --import_multiplier 1e-9
     --opt_size 200
     --opt_rate1 4000

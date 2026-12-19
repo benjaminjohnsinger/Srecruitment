@@ -151,7 +151,7 @@ vaccine_lookup_correction = true
 pathogen = "RSV"
 max_age_proportion = 0.028
 seed = 261209
-prune = 100
+prune = 0
 
 [[plotting.sets.new.sources]]
 pathogen = "Metapneumovirus"
@@ -182,7 +182,7 @@ prune = 100
 pathogen = "InfluenzaB"
 max_age_proportion = 0.035
 seed = 261209
-prune = 100
+prune = 0
 
 [data_processing]
 focal_pathogens = [
