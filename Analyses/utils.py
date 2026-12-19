@@ -340,7 +340,7 @@ from Parameters.times_and_contacts import TT as defaultTT
 
 def x_to_params(
     x,
-    pathogen,
+    control,
     lockdown=None,
     option1=None,
     option2=None,
@@ -360,14 +360,16 @@ def x_to_params(
     Multiply each new interaction contribution by the shared coupling_scale so
     the existing burn-in schedule ramps all enabled interactions together.
     """
-    if isinstance(pathogen, ControlParameters):
+    if isinstance(control, ControlParameters):
         if any(value is not None for value in (lockdown, option1, option2)):
             raise ValueError(
                 "Do not combine ControlParameters with legacy option strings"
             )
-        if pathogen.fixed_age_index is not None and pathogen.fixed_age_index >= NAG:
+        if control.fixed_age_index is not None and control.fixed_age_index >= NAG:
             raise ValueError("fixed_age_index must be less than NAG")
-        pathogen, lockdown, option1, option2 = pathogen.legacy_options()
+        pathogen, lockdown, option1, option2 = control.legacy_options()
+    else:
+        pathogen = control
     true_NAG = 7
     if "months" in option1:
         NAG = true_NAG = 65
@@ -981,37 +983,41 @@ def x_to_params(
     else:
         true_OBS_AGE = OBS_AGE
     if ("Influenza" in pathogen) and ("nvax" not in option1):
-        protection_param = S_REL * P_OBS
-        max_eff = (protection_param[-2] - protection_param[-1]) / protection_param[-2]
-        VAX_RATE = flu_eff_vax_rate(
-            FULL_POINTS, max_eff, lookup_correction=("clu" in option1)
-        )
-        # if NAG is greater than 7, duplicate the fifth row (index 4) to fill out the additional age groups
-        if true_NAG == 8:
-            VAX_RATE = jnp.concatenate(
-                (
-                    VAX_RATE[:, :5],
-                    jnp.tile(VAX_RATE[:, 4:5], (1, NAG - 7)),
-                    VAX_RATE[:, 5:],
-                ),
-                axis=1,
+        if control.disease_only_vax:
+            VAX_RATE = jnp.zeros((FULL_POINTS.shape[0], NAG))
+            # OBS_MULTIPLIER = 
+        else:
+            protection_param = S_REL * P_OBS
+            max_eff = (protection_param[-2] - protection_param[-1]) / protection_param[-2]
+            VAX_RATE = flu_eff_vax_rate(
+                FULL_POINTS, max_eff, lookup_correction=("clu" in option1)
             )
-        elif true_NAG == 65:
-            VAX_RATE = jnp.concatenate(
-                (
-                    jnp.tile(VAX_RATE[:, 0:1], (1, 3)),
-                    jnp.tile(VAX_RATE[:, 1:2], (1, 9)),
-                    jnp.tile(VAX_RATE[:, 2:3], (1, 12 * 4)),
-                    VAX_RATE[:, 3:5],
-                    jnp.tile(VAX_RATE[:, 4:5], (1, 1)),
-                    VAX_RATE[:, 5:],
-                ),
-                axis=1,
-            )
-        elif "sac" in option1:
-            VAX_RATE = jnp.concatenate(
-                (VAX_RATE[:, :3], VAX_RATE[:, 4:5], VAX_RATE[:, 4:]), axis=1
-            )
+            # if NAG is greater than 7, duplicate the fifth row (index 4) to fill out the additional age groups
+            if true_NAG == 8:
+                VAX_RATE = jnp.concatenate(
+                    (
+                        VAX_RATE[:, :5],
+                        jnp.tile(VAX_RATE[:, 4:5], (1, NAG - 7)),
+                        VAX_RATE[:, 5:],
+                    ),
+                    axis=1,
+                )
+            elif true_NAG == 65:
+                VAX_RATE = jnp.concatenate(
+                    (
+                        jnp.tile(VAX_RATE[:, 0:1], (1, 3)),
+                        jnp.tile(VAX_RATE[:, 1:2], (1, 9)),
+                        jnp.tile(VAX_RATE[:, 2:3], (1, 12 * 4)),
+                        VAX_RATE[:, 3:5],
+                        jnp.tile(VAX_RATE[:, 4:5], (1, 1)),
+                        VAX_RATE[:, 5:],
+                    ),
+                    axis=1,
+                )
+            elif "sac" in option1:
+                VAX_RATE = jnp.concatenate(
+                    (VAX_RATE[:, :3], VAX_RATE[:, 4:5], VAX_RATE[:, 4:]), axis=1
+                )
     elif (("RSV" in pathogen) and ("nvax" not in option1)) or ("rsvvax" in option1):
         protection_param = S_REL * P_OBS
         max_eff0 = 1 - protection_param[-1]

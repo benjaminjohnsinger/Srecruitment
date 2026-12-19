@@ -38,6 +38,7 @@ class ControlParameters:
     twopart_waning_immunity: bool = False
     cross_immunity_pathogen: pathogens.Pathogen | None = None
     vaccine_lookup_correction: bool = True
+    disease_only_vax: bool = False
 
     max_age_proportion: float = 0.028
     fixed_age_index: int | None = None
@@ -133,6 +134,7 @@ class ControlParameters:
             + ("mty" if self.mistry_population else "")
             + ("mimm" if self.maternal_immunity else "")
             + ("wane" if self.twopart_waning_immunity else "")
+            + ("dov" if self.disease_only_vax else "")
             + (
                 "ximm" + str(self.cross_immunity_pathogen).lower()
                 if self.cross_immunity_pathogen is not None
@@ -288,6 +290,7 @@ def add_control_arguments(parser, *, suppress_defaults=False):
         "twopart_waning_immunity": _boolean,
         "cross_immunity_pathogen": _optional(_pathogen),
         "vaccine_lookup_correction": _boolean,
+        "disease_only_vax": _boolean,
         "max_age_proportion": float,
         "fixed_age_index": _optional(int),
         "flex_age_proportion": _optional(float),
@@ -355,6 +358,7 @@ def load_analysis_sources(path, section, fit_set=None):
         "maternal_immunity",
         "twopart_waning_immunity",
         "immunity_constraints",
+        "disease_only_vax",
     }
     result = []
     for source in sources:
