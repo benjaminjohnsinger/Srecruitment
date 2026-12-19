@@ -79,7 +79,7 @@ def covid_exclusion_panel_counts(pathogen):
         parse_dates=True,
     )
     dates = pd.date_range(
-        counts["Hospitalization date"].min(), counts["Hospitalization date"].max()
+        pd.to_datetime("2015-10-01"), pd.to_datetime("2025-04-30")
     )
     if (
         not dates.isin(rates.index).all()
