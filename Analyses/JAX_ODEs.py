@@ -98,17 +98,17 @@ def deltas(t, state, args):
 
 def calculate_infections(
     t: float,
-    full_points: jnp.array,
-    contact_matrix: jnp.array,
+    full_points: jax.Array,
+    contact_matrix: jax.Array,
     beta: float,
-    s_rel: jnp.array,
-    i_rel: jnp.array,
-    relative_contact: jnp.array,
-    import_strength: jnp.array,
-    age_pops: jnp.array,
-    infectious: jnp.array,
-    susceptible: jnp.array,
-):
+    s_rel: jax.Array,
+    i_rel: jax.Array,
+    relative_contact: jax.Array,
+    import_strength: jax.Array,
+    age_pops: jax.Array,
+    infectious: jax.Array,
+    susceptible: jax.Array,
+) -> jax.Array:
     relative_contact_interp = interp_fn(t, full_points, relative_contact)
     import_strength_interp = jnp.interp(t, full_points, import_strength)
     CONTACT_t = (
@@ -127,12 +127,12 @@ def calculate_infections(
 
 def calculate_birth_rate_and_maternal_immunity(
     t: float,
-    full_points: jnp.array,
-    birth_rate: jnp.array,
-    maternal_immunity: jnp.array,
+    full_points: jax.Array,
+    birth_rate: jax.Array,
+    maternal_immunity: jax.Array,
     NAG: int,
-    susceptible: jnp.array,
-):
+    susceptible: jax.Array,
+) -> tuple[jax.Array, jax.Array]:
     birth_rate_interp = jnp.interp(t, full_points, birth_rate)
     maternal_immunity_interp = jnp.sum(
         interp_fn(t, full_points, maternal_immunity) * susceptible[:, NAG - 3]
@@ -170,12 +170,12 @@ def stochastic_deltas(t, state, args):
 
     # for a particular event type, make a block for G, keeping track of sources and destinations
     def make_transition_block(
-        rates_2d: jnp.array,
-        src_rows: jnp.array,
-        src_cols: jnp.array,
-        dst_rows: jnp.array | None,
-        dst_cols: jnp.array | None,
-    ):
+        rates_2d: jax.Array,
+        src_rows: jax.Array,
+        src_cols: jax.Array,
+        dst_rows: jax.Array | None,
+        dst_cols: jax.Array | None,
+    ) -> tuple[jax.Array, jax.Array]:
         rates_flat = jnp.maximum(rates_2d.flatten(), 0.0)
         stds = jnp.sqrt(rates_flat)
         n_ev = rates_flat.shape[0]
