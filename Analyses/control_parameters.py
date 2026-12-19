@@ -5,6 +5,7 @@ Control parameters for constructing and selecting model parameters.
 import argparse
 import tomllib
 from dataclasses import dataclass, fields, replace
+from datetime import date
 from enum import StrEnum
 
 import pathogens
@@ -24,6 +25,9 @@ class ControlParameters:
     omicron_dip: bool = True
     omicron_dip_floor: float | None = 0.25
 
+    start_date: str | None = None
+    end_date: str | None = None
+
     deduplicate: bool = False
     exclude_duplicates: bool = True
     improved_covid_exclusion: bool = True
@@ -41,6 +45,19 @@ class ControlParameters:
     immunity_constraints: bool = True
 
     def __post_init__(self):
+        for name in ("start_date", "end_date"):
+            value = getattr(self, name)
+            if value is not None:
+                try:
+                    if (
+                        not isinstance(value, str)
+                        or date.fromisoformat(value).isoformat() != value
+                    ):
+                        raise ValueError
+                except ValueError as exc:
+                    raise ValueError(
+                        f"{name} must be a date string in YYYY-MM-DD format"
+                    ) from exc
         if self.omicron_dip and (self.omicron_dip_floor is None):
             raise ValueError(
                 "omicron_dip_floor must be specified if omicron_dip is True"
@@ -106,7 +123,8 @@ class ControlParameters:
     @property
     def option1(self):
         return (
-            ("dedup" if self.deduplicate else "")
+            (str(self.start_date) if self.start_date is not None else "")
+            + ("dedup" if self.deduplicate else "")
             + ("dpx" if self.exclude_duplicates else "")
             + ("cvx" if self.improved_covid_exclusion else "")
             + ("sac" if self.school_age_children else "")
@@ -136,7 +154,11 @@ class ControlParameters:
             age_option = (
                 f"{fixed_age}maxagep{round(self.max_age_proportion * 1000):03d}"
             )
-        return age_option + ("nr" if not self.immunity_constraints else "")
+        return (
+            (str(self.end_date) if self.end_date is not None else "")
+            + age_option
+            + ("nr" if not self.immunity_constraints else "")
+        )
 
     def legacy_options(self):
         return self.pathogen.full_name, self.lockdown, self.option1, self.option2
@@ -254,6 +276,8 @@ def add_control_arguments(parser, *, suppress_defaults=False):
         "lockdown_type": Lockdown,
         "omicron_dip": _boolean,
         "omicron_dip_floor": _optional(float),
+        "start_date": _optional(str),
+        "end_date": _optional(str),
         "deduplicate": _boolean,
         "exclude_duplicates": _boolean,
         "improved_covid_exclusion": _boolean,

@@ -135,6 +135,55 @@ max_age_proportion = 0.035
 seed = 260612
 prune = 0
 
+# fit set "new"
+[plotting.sets.new.defaults]
+betat = true
+mistry_population = true
+beta_binomial_overdispersion = true
+improved_covid_exclusion = true
+immunity_constraints = true
+deduplicate = false
+exclude_duplicates = true
+lhs = false
+vaccine_lookup_correction = true
+
+[[plotting.sets.new.sources]]
+pathogen = "RSV"
+max_age_proportion = 0.028
+seed = 261209
+prune = 100
+
+[[plotting.sets.new.sources]]
+pathogen = "Metapneumovirus"
+max_age_proportion = 0.007
+fixed_age_index = 0
+seed = 261209
+prune = 100
+
+[[plotting.sets.new.sources]]
+pathogen = "Parainfluenza3"
+max_age_proportion = 0.004
+seed = 261209
+prune = 100
+
+[[plotting.sets.new.sources]]
+pathogen = "Adenovirus"
+max_age_proportion = 0.003
+seed = 261209
+prune = 3000
+
+[[plotting.sets.new.sources]]
+pathogen = "InfluenzaA"
+max_age_proportion = 0.035
+seed = 261209
+prune = 100
+
+[[plotting.sets.new.sources]]
+pathogen = "InfluenzaB"
+max_age_proportion = 0.035
+seed = 261209
+prune = 100
+
 [data_processing]
 focal_pathogens = [
     "RSV",

@@ -5,6 +5,7 @@ import os
 import re
 import warnings
 from dataclasses import replace
+from pathlib import Path
 
 import corner
 import emcee
@@ -4934,6 +4935,14 @@ def print_parameter_table(sources: FitSourceSet, r0_base, NAG=7, betat=None):
 
 def _infection_summary(values, times, params, season_start, season_end):
     """Calculate a seasonal infection rate and first-infectious age share."""
+    season_rates, age_share = _infection_summaries(
+        values, times, params, [(season_start, season_end)]
+    )
+    return season_rates[0], age_share
+
+
+def _infection_summaries(values, times, params, seasons):
+    """Calculate infection rates for multiple seasons and the age share."""
     times = np.asarray(times)
     values = np.asarray(values)
     nag = len(params.aging_rate)
@@ -4975,11 +4984,13 @@ def _infection_summary(values, times, params, season_start, season_end):
         susceptible * np.asarray(params.s_rel)[:, None, None] * force.T[None, :, :],
         axis=(0, 1),
     )
-    season = (times >= season_start) & (times <= season_end)
-    season_rate = (
-        sp.integrate.trapezoid(incidence[season], times[season])
-        / population[np.searchsorted(times, season_start)].sum()
-    )
+    season_rates = []
+    for season_start, season_end in seasons:
+        season = (times >= season_start) & (times <= season_end)
+        season_rates.append(
+            sp.integrate.trapezoid(incidence[season], times[season])
+            / population[np.searchsorted(times, season_start)].sum()
+        )
 
     if len(times) < 365 * 4:
         raise ValueError("The simulation must include at least 1460 daily points.")
@@ -4992,7 +5003,10 @@ def _infection_summary(values, times, params, season_start, season_end):
             "Cannot calculate first-infectious age share with no first-class infections."
         )
     under_five_groups = 60 if nag == 65 else 3
-    return season_rate, first_infectious_by_age[:under_five_groups].sum() / total
+    return (
+        np.asarray(season_rates),
+        first_infectious_by_age[:under_five_groups].sum() / total,
+    )
 
 
 def print_infection_table(
@@ -5008,7 +5022,9 @@ def print_infection_table(
 
     The age share uses the first 1460 daily points, as in plot_opt.py, and is
     based on first-class infectious prevalence, not a birth-cohort probability.
-    The seasonal rate includes reinfections and is not a probability.
+    The seasonal rate includes reinfections and is not a probability. If
+    ``season_start`` is None, summaries are included for seasons starting
+    2015-10-01 through 2019-10-01.
 
     Example: print_infection_table(sources, points, state0)
     """
@@ -5019,11 +5035,21 @@ def print_infection_table(
     times = np.asarray(points)
     if times.ndim != 1 or len(times) < 2 or not np.all(np.diff(times) == 1):
         raise ValueError("points must be a contiguous sequence of daily times.")
-    season_begin = date_to_t(season_start)
-    season_end = date_to_t(pd.Timestamp(season_start) + pd.DateOffset(years=1))
+    season_starts = (
+        [pd.Timestamp(year=year, month=10, day=1) for year in range(2015, 2020)]
+        if season_start is None
+        else [pd.Timestamp(season_start)]
+    )
+    seasons = [
+        (
+            date_to_t(start),
+            date_to_t(start + pd.DateOffset(years=1)),
+        )
+        for start in season_starts
+    ]
     if len(times) < 365 * 4:
         raise ValueError("points must include at least 1460 daily points.")
-    if season_begin < times[0] or season_end > times[-1]:
+    if any(start < times[0] or end > times[-1] for start, end in seasons):
         raise ValueError("points must cover the entire season.")
     if not isinstance(n_samples, int) or isinstance(n_samples, bool) or n_samples < 1:
         raise ValueError("n_samples must be a positive integer.")
@@ -5058,15 +5084,10 @@ def print_infection_table(
                 raise RuntimeError(
                     f"Simulation failed for {pathogen}: {solution.result}"
                 )
-            summaries.append(
-                _infection_summary(
-                    solution.ys.T,
-                    times,
-                    params,
-                    season_begin,
-                    season_end,
-                )
+            season_rates, age_share = _infection_summaries(
+                solution.ys.T, times, params, seasons
             )
+            summaries.append(np.append(season_rates, age_share))
         quantiles = np.percentile(summaries, [2.5, 50, 97.5], axis=0)
         table[pathogen] = [
             f"{median:.4f} ({low:.4f}—{high:.4f})" for low, median, high in quantiles.T
@@ -5074,7 +5095,14 @@ def print_infection_table(
     result = pd.DataFrame(
         table,
         index=[
-            f"Infections per person, season starting {season_start}",
+            *(
+                [
+                    f"Infections per person, season starting {start.date().isoformat()}"
+                    for start in season_starts
+                ]
+                if season_start is None
+                else [f"Infections per person, season starting {season_start}"]
+            ),
             "Share of first-class infectious prevalence under five (first 1460 days)",
         ],
     )
@@ -5172,6 +5200,203 @@ def plot_phase_diagram(
             ax.set_ylabel("Infecteds (thousands)")
             ax.set_title(short_names.get(pathogen, pathogen))
     return effective_susceptible, infecteds
+
+
+def load_country_contact_matrices(
+    directory="Data/Processed/contact_matrices", countries=None, NAG=7
+):
+    """Load processed Mistry school-age matrices, keyed by country filename."""
+    prefix = "KP_sac_contact_all_Mistry_"
+    paths = {
+        path.stem[len(prefix):]: path
+        for path in Path(directory).glob(f"{prefix}*.csv")
+    }
+    if countries is not None:
+        countries = list(countries)
+        if not countries:
+            raise ValueError("countries must not be empty")
+        missing = set(countries) - paths.keys()
+        if missing:
+            raise ValueError(f"Country contact matrices not found: {sorted(missing)}")
+        paths = {country: paths[country] for country in countries}
+    if not paths:
+        raise ValueError(f"No country contact matrices found in {directory}")
+    matrices = {}
+    for country, path in sorted(paths.items()):
+        matrix = np.loadtxt(path, delimiter=",")
+        if (
+            matrix.shape != (NAG, NAG)
+            or not np.all(np.isfinite(matrix))
+            or np.any(matrix < 0)
+        ):
+            raise ValueError(f"Invalid contact matrix: {path}")
+        matrices[country] = matrix
+    return matrices
+
+
+def generate_perturbed_suppression_durations(
+    sources: FitSourceSet,
+    points,
+    state0,
+    perturbations=None,
+    country_matrices=None,
+    NAG=7,
+    n_samples=5000,
+    rng=None,
+):
+    """Simulate monthly suppression durations for each source and paired draw.
+
+    ``points`` must be consecutive month starts in the model's date_to_t units
+    and span 2020-01-01. ``perturbations`` maps fitted parameter names to
+    standard deviations of independent normal multipliers with mean one.
+    For each draw, each multiplier and selected country matrix is shared
+    between sources. Matrices must use the model's age groups; they replace the
+    fitted contact matrix without scaling or changing model demographics.
+    Multipliers are not clipped to bounds.
+
+    Returns ``(durations, countries)``: a source-by-draw array in months and
+    the selected country name per draw, or None when no matrices are supplied.
+    Suppression uses the existing pre-anchor peak / 20 threshold. No suppression
+    is zero; censored durations end at the simulation horizon.
+    Failed or non-finite trajectories warn and yield NaN for that source/draw.
+    """
+    from likelihood import run_simulation
+    from sim_grid import suppression_duration_single_series
+
+    points = np.asarray(points)
+    if points.ndim != 1 or len(points) < 4 or not np.all(np.isfinite(points)):
+        raise ValueError("points must be a finite one-dimensional monthly grid")
+    dates = pd.to_datetime(points, unit="D", origin="unix")
+    if not dates.equals(pd.date_range(dates[0], periods=len(dates), freq="MS")):
+        raise ValueError("points must be consecutive month starts")
+    anchor_idx = (
+        int(np.searchsorted(points, date_to_t("2020-01-01"), side="right")) - 1
+    )
+    if not 0 < anchor_idx < len(points) - 2:
+        raise ValueError("points must include months before and after 2020-01-01")
+    if not isinstance(n_samples, (int, np.integer)) or n_samples < 1:
+        raise ValueError("n_samples must be a positive integer")
+    perturbations = {} if perturbations is None else dict(perturbations)
+    for name, scale in perturbations.items():
+        if (
+            not isinstance(name, str)
+            or not isinstance(scale, (int, float, np.integer, np.floating))
+            or not np.isfinite(scale)
+            or scale < 0
+        ):
+            raise ValueError(
+                "perturbations must map parameter names to finite non-negative "
+                "standard deviations"
+            )
+
+    rng = np.random.default_rng() if rng is None else rng
+    multipliers = {
+        name: rng.normal(1, scale, size=n_samples)
+        for name, scale in perturbations.items()
+    }
+    selected_countries = None
+    selected_matrices = None
+    if country_matrices is not None:
+        if not country_matrices:
+            raise ValueError("country_matrices must not be empty")
+        countries = list(country_matrices)
+        if not all(isinstance(country, str) and country for country in countries):
+            raise ValueError("country matrix names must be non-empty strings")
+        matrices = np.asarray([country_matrices[country] for country in countries])
+        if (
+            matrices.shape != (len(countries), NAG, NAG)
+            or not np.all(np.isfinite(matrices))
+            or np.any(matrices < 0)
+        ):
+            raise ValueError(
+                "country matrices must be finite, non-negative NAG by NAG arrays"
+            )
+        country_indices = rng.choice(len(countries), size=n_samples, replace=True)
+        selected_countries = np.asarray(countries)[country_indices]
+        selected_matrices = jnp.asarray(matrices[country_indices])
+
+    durations = np.full((len(sources), n_samples), np.nan)
+    for source_idx, source in enumerate(sources):
+        names, _ = parameters_names_bounds(source.controls, NAG=NAG)
+        missing = set(perturbations) - set(names)
+        if missing:
+            raise ValueError(
+                f"Parameters not fitted for {source.controls.pathogen.full_name}: {sorted(missing)}"
+            )
+        chain = _load_source_chain(source, prefix="")
+        if chain.shape[1] != len(names):
+            raise ValueError(
+                f"Chain parameter count does not match fitted names for "
+                f"{source.controls.pathogen.full_name}"
+            )
+        if len(chain) < n_samples:
+            raise ValueError(
+                f"Not enough MCMC samples for {source.controls.pathogen.full_name}: "
+                f"requested {n_samples}, found {len(chain)}"
+            )
+        indices = rng.choice(len(chain), size=n_samples, replace=False)
+        samples = jnp.asarray(chain[indices, :])
+        for name, multiplier in multipliers.items():
+            samples = samples.at[:, names.index(name)].multiply(multiplier)
+
+        def suppression_duration(x, matrix):
+            params = x_to_params(x, source.controls, NAG=NAG)
+            if country_matrices is not None:
+                params = replace(params, contact_matrix=matrix)
+            solution = run_simulation(params, state0, int(points[-1]), points, NAG=NAG)
+            incidence = jnp.diff(solution.ys.T[-NAG:, :], axis=1).T.sum(axis=1)
+            duration = suppression_duration_single_series(incidence, anchor_idx)
+            valid = (solution.result == RESULTS.successful) & jnp.all(
+                jnp.isfinite(incidence)
+            )
+            return jnp.where(jnp.isnan(duration), 0, duration), valid
+
+        matrix_input = (
+            selected_matrices
+            if selected_matrices is not None
+            else jnp.zeros((n_samples, 0))
+        )
+        values, valid = jax.jit(jax.vmap(suppression_duration))(samples, matrix_input)
+        valid = np.asarray(valid)
+        if not np.all(valid):
+            warnings.warn(
+                f"{source.controls.pathogen.full_name}: omitting {np.count_nonzero(~valid)} "
+                "failed or non-finite suppression simulations.",
+                RuntimeWarning,
+            )
+        durations[source_idx, valid] = np.asarray(values)[valid]
+    return durations, selected_countries
+
+
+def plot_simulated_suppression_violin(axes, sources: FitSourceSet, durations, colors):
+    """Plot source-by-draw durations in months using the FluNet violin style."""
+    durations = np.asarray(durations, dtype=float)
+    if durations.ndim != 2 or durations.shape[0] != len(sources):
+        raise ValueError("durations must have one row per source")
+    if len(axes) != len(sources) or len(colors) != len(sources):
+        raise ValueError("Provide one axis and color per source")
+    if np.any(np.isinf(durations)) or np.any(durations[np.isfinite(durations)] < 0):
+        raise ValueError("durations must be non-negative or NaN")
+    ymax = 0
+    for index, (ax, source, color, row) in enumerate(
+        zip(axes, sources, colors, durations)
+    ):
+        data = pd.Series(row).dropna()
+        if data.empty:
+            raise ValueError(f"No valid durations for {source.controls.pathogen.full_name}")
+        ymax = max(
+            ymax,
+            plot_single_pathogen_violin(
+                ax, data, color, source.controls.pathogen.full_name
+            ),
+        )
+        if index:
+            ax.spines["left"].set_visible(False)
+            ax.set_yticks([])
+    for ax in axes:
+        ax.set_ylim(0, ymax if ymax > 0 else 1)
+    axes[0].set_ylabel("Suppression duration (months)", fontsize=9)
+    axes[0].set_yticks(np.arange(0, ymax + 1, 12))
 
 
 # plot phase diagrams using samples from chain for each pathogen in passed list
@@ -5685,17 +5910,17 @@ if __name__ == "__main__":
         help="Source configuration (default: %(default)s)",
     )
     parser.add_argument(
-        "--fit_set",
+        "--fit-set",
         help="Named plotting fit set from the config (default: plotting.sources)",
     )
     parser.add_argument(
-        "--n_samples",
+        "--n-samples",
         type=int,
-        default=100,
+        default=400,
         help="Posterior samples per source (default: %(default)s)",
     )
     parser.add_argument(
-        "--font_size",
+        "--font-size",
         type=int,
         default=8,
         help="Figures font size.",
@@ -5704,7 +5929,7 @@ if __name__ == "__main__":
         "--seed", type=int, default=260604, help="Sampling seed (default: %(default)s)"
     )
     parser.add_argument(
-        "--zhao_definition",
+        "--zhao-definition",
         action="store_true",
         help=(
             "Use the Zhao definition of the FluNet suppression period "
@@ -5851,9 +6076,9 @@ if __name__ == "__main__":
     # )
     # plt.savefig("Figures/test_stochastic.png")
     # # walkers = [32, 34, 34, 34, 32, 32]
-    # print_infection_table(
-    #     sources, POINTS, STATE0, n_samples=args.n_samples, random_seed=args.seed
-    # )
+    print_infection_table(
+        sources, POINTS, STATE0, n_samples=args.n_samples, random_seed=args.seed, season_start=None
+    )
     # # fig, axes_A = plt.subplots(2, 3, figsize=(8.5, 6))
     # # plot_fits_and_sus(axes_A, sources, POINTS, STATE0, PERIOD, daily_hospitalization_rates, colors, n_samples=10)
     # # plt.tight_layout()
@@ -5884,10 +6109,9 @@ if __name__ == "__main__":
     # plt.savefig(f"Figures/Figure1{zhao_suffix}.pdf", dpi=300, bbox_inches='tight')
     # plt.close()
 
-    # # ==========================================
-    # # Figure 2: Fits and Susceptibility Figure
-    # # ==========================================
-    # sample_size = 400
+    # ==========================================
+    # Figure 2: Fits and Susceptibility Figure
+    # ==========================================
     # fig = plt.figure(figsize=(6.5, 7), layout="constrained")
     # subfigs = fig.subfigures(4, 1, height_ratios=[2.3, 5, 1.15, 0.1])
 
@@ -5907,7 +6131,7 @@ if __name__ == "__main__":
     #     AGE_GROUP_NAMES,
     #     AGE_GROUPS,
     #     NAG=NAG,
-    #     n_samples=sample_size,
+    #     n_samples=args.n_samples,
     #     save_data=True,
     # )
     # subfigs[0].supylabel(
@@ -5981,15 +6205,15 @@ if __name__ == "__main__":
     #     -0.7, 1.15, "C", transform=axes_C[0].transAxes, fontsize=16, fontweight="bold"
     # )
 
-    # plt.savefig("Figures/Figure2.pdf", dpi=500, bbox_inches="tight")
+    # plt.savefig("Figures/Figure2_new.pdf", dpi=500, bbox_inches="tight")
     # plt.close()
 
-    # # ==========================================
-    # # Figure 3: WAIFW and age susceptibility
-    # # ==========================================
+    # ==========================================
+    # Figure 3: WAIFW and age susceptibility
+    # ==========================================
     # fig = plt.figure(figsize=(5, 7), layout="constrained")
-    # plot_age_figure(fig, sources, colors, NAG, CENSUS_AGE_POP, AGE_GROUP_NAMES, POINTS, STATE0, age_adjusted=False, logD=True, samples=400, load_data=True, prefix="")
-    # plt.savefig(f"Figures/Figure3.pdf", dpi=300)
+    # plot_age_figure(fig, sources, colors, NAG, CENSUS_AGE_POP, AGE_GROUP_NAMES, POINTS, STATE0, age_adjusted=False, logD=True, samples=args.n_samples, load_data=False, prefix="")
+    # plt.savefig(f"Figures/Figure3_new.pdf", dpi=300)
     # plt.close()
 
     # # ==========================================
@@ -6465,13 +6689,24 @@ if __name__ == "__main__":
     # # plt.tight_layout()
     # # plt.savefig(f"Figures/phase_diagrams_{lockdown}_age.pdf", dpi=300)
 
-    # # Perturb one fitted parameter across all sources.
-    monthly_points = np.asarray(date_to_t(pd.date_range("2015-07-04", "2025-05-01", freq="MS")))
-    fig, ax = plt.subplots(figsize=(3.5, 3.5), layout="constrained")
-    plot_suppression_order_sensitivity(
-        ax, sources, monthly_points, STATE0, "OFFSET", NAG=NAG, n_samples=400,
-    )
-    fig.savefig("Figures/suppression_duration_order_sensitivity_phase.png", dpi=300)
+    # # Simulate multiple perturbations and random country contact matrices.
+    # monthly_points = np.asarray(date_to_t(pd.date_range("2015-08-01", "2025-05-01", freq="MS")))
+    # country_matrices = load_country_contact_matrices()
+    # durations, countries = generate_perturbed_suppression_durations(
+    #     sources, monthly_points, STATE0, {"F1": 0.3, "SEASONALITY": 0.3, "OFFSET": 0.3, "R1": 0.3},
+    #     country_matrices, NAG=NAG, n_samples=32, rng=np.random.default_rng(args.seed),
+    # )
+    # fig, axes = plt.subplots(1, len(sources), figsize=(6.5, 2), layout="constrained")
+    # plot_simulated_suppression_violin(axes, sources, durations, colors)
+    # fig.savefig("Figures/simulated_suppression_violin.png", dpi=300)
+
+    # # # Perturb one fitted parameter across all sources.
+    # monthly_points = np.asarray(date_to_t(pd.date_range("2015-07-04", "2025-05-01", freq="MS")))
+    # fig, ax = plt.subplots(figsize=(3.5, 3.5), layout="constrained")
+    # plot_suppression_order_sensitivity(
+    #     ax, sources, monthly_points, STATE0, "OFFSET", NAG=NAG, n_samples=400,
+    # )
+    # fig.savefig("Figures/suppression_duration_order_sensitivity_phase.png", dpi=300)
 
     # #### correlation matrix difference figure
     # fig, axes = plt.subplots(2, 3, figsize=(10, 4.5), layout="constrained", sharex=False, sharey=False)
