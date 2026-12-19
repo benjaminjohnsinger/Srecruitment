@@ -107,7 +107,7 @@ def get_likelihood(
     end_date = "2025-05-01"
     # check if option1 is in date format with regex
     if re.match(r"\d{4}-\d{2}-\d{2}", option1):
-        start_date = option1
+        start_date = option1[0:10]
     if re.match(r"\d{4}-\d{2}-\d{2}", option2):
         end_date = option2[0:10]
         option2 = option2[10:]
