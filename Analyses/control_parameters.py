@@ -306,7 +306,7 @@ def add_control_arguments(parser, *, suppress_defaults=False):
             help=(
                 "default: source configuration"
                 if suppress_defaults
-                else f"default: {default}"
+                else "default: %(default)s"
             ),
         )
 
