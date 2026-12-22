@@ -2028,20 +2028,21 @@ if __name__ == "__main__":
         description="Run the multi-pathogen simulation grid."
     )
     add_control_arguments(parser)
+    parser.set_defaults(flex_age_proportion=0.05)
     parser.add_argument(
         "--config",
         default="Analyses/analysis_config.toml",
         help="Source configuration (default: %(default)s)",
     )
     parser.add_argument(
-        "--fit_set",
+        "--fit-set",
         help="Named grid fit set from the config (default: sim_grid.sources)",
     )
     parser.add_argument(
         "--seed", type=int, default=260728, help="Random seed (default: %(default)s)"
     )
     parser.add_argument(
-        "--n_samples",
+        "--n-samples",
         type=int,
         default=80000,
         help="Grid samples (default: %(default)s)",
@@ -2053,19 +2054,19 @@ if __name__ == "__main__":
         help="Simplex dimension (default: %(default)s)",
     )
     parser.add_argument(
-        "--chunk_size",
+        "--chunk-size",
         type=int,
         default=10000,
         help="Simulations per chunk (default: %(default)s)",
     )
     parser.add_argument(
-        "--source_betat",
+        "--source-betat",
         action="store_true",
         default=None,
         help="Override all source chains to use transformed beta.",
     )
     parser.add_argument(
-        "--source_lhs",
+        "--source-lhs",
         action="store_true",
         default=None,
         help="Override all source chains to use Latin hypercube initialization.",
@@ -2253,23 +2254,23 @@ if __name__ == "__main__":
     # # plt.tight_layout()
     # # plt.savefig(f"Figures/along_linear_combination_age_of_first_infection_ExponentialODipEqualdedupsplit_AdVPIV3hMPV_lowerIHR2_{SHORT_PNAMES[0]}_{SHORT_PNAMES[8]}_projection.png", dpi=300)
 
-    # # ## single panel outcome heatmap
-    fig, ax = plt.subplots(figsize=(4, 4))
-    generate_2d_heatmap_plot(
-        ax,
-        run_save_path,
-        good_simulations,
-        NAG=NAG,
-        p1=0,
-        p2=8,
-        outcome="excess_susceptibility",
-        cbar=True,
-    )
-    plt.tight_layout()
-    plt.savefig(
-        f"Figures/heatmap_excess_susceptibility_ExponentialODipp25_{SHORT_PNAMES[0]}_{SHORT_PNAMES[8]}.png",
-        dpi=300,
-    )
+    # # # ## single panel outcome heatmap
+    # fig, ax = plt.subplots(figsize=(4, 4))
+    # generate_2d_heatmap_plot(
+    #     ax,
+    #     run_save_path,
+    #     good_simulations,
+    #     NAG=NAG,
+    #     p1=0,
+    #     p2=8,
+    #     outcome="excess_susceptibility",
+    #     cbar=True,
+    # )
+    # plt.tight_layout()
+    # plt.savefig(
+    #     f"Figures/heatmap_excess_susceptibility_ExponentialODipp25_{SHORT_PNAMES[0]}_{SHORT_PNAMES[8]}.png",
+    #     dpi=300,
+    # )
 
     # # ## single panel outcome heatmap
     # # fig, ax = plt.subplots(figsize=(4, 4))
@@ -2318,45 +2319,45 @@ if __name__ == "__main__":
     # # plt.tight_layout()
     # plt.savefig(f"Figures/heatmaps_hospitalizors_18to39_vs_40to64_ExponentialODipLinearsac_{SHORT_PNAMES[0]}_{SHORT_PNAMES[8]}_test.png", dpi=300)
 
-    fig, ax = plt.subplots(4, 2, figsize=(6.5, 8.5), sharex=True, sharey=True)
-    from Parameters.census_population import AGE_GROUP_NAMES_sac as AGE_GROUP_NAMES
+    # fig, ax = plt.subplots(4, 2, figsize=(6.5, 8.5), sharex=True, sharey=True)
+    # from Parameters.census_population import AGE_GROUP_NAMES_sac as AGE_GROUP_NAMES
 
-    overall_min, overall_max = float("inf"), float("-inf")
-    for age_group in range(NAG):
-        current_ax = ax[age_group // 2, age_group % 2]
-        min, max = generate_2d_heatmap_plot(
-            current_ax,
-            run_save_path,
-            good_simulations,
-            label="",
-            NAG=NAG,
-            p1=0,
-            p2=8,
-            cbar=True,
-            vmin=None,
-            vmax=None,
-            log=False,
-            outcome=f"hospitalizors_in_group_{age_group}",
-            foi_scaling=1,
-        )
-        current_ax.set_title(AGE_GROUP_NAMES[age_group])
-        overall_min = min if min < overall_min else overall_min
-        overall_max = max if max > overall_max else overall_max
-        current_ax.set_xlabel("")
-        current_ax.set_ylabel("")
-    print("Overall min:", overall_min, "Overall max:", overall_max)
-    fig.supxlabel(f"{PARAMETER_NAMES[0]}", fontsize=11)
-    fig.supylabel(f"{PARAMETER_NAMES[8]}", fontsize=11)
+    # overall_min, overall_max = float("inf"), float("-inf")
+    # for age_group in range(NAG):
+    #     current_ax = ax[age_group // 2, age_group % 2]
+    #     min, max = generate_2d_heatmap_plot(
+    #         current_ax,
+    #         run_save_path,
+    #         good_simulations,
+    #         label="",
+    #         NAG=NAG,
+    #         p1=0,
+    #         p2=8,
+    #         cbar=True,
+    #         vmin=None,
+    #         vmax=None,
+    #         log=False,
+    #         outcome=f"hospitalizors_in_group_{age_group}",
+    #         foi_scaling=1,
+    #     )
+    #     current_ax.set_title(AGE_GROUP_NAMES[age_group])
+    #     overall_min = min if min < overall_min else overall_min
+    #     overall_max = max if max > overall_max else overall_max
+    #     current_ax.set_xlabel("")
+    #     current_ax.set_ylabel("")
+    # print("Overall min:", overall_min, "Overall max:", overall_max)
+    # fig.supxlabel(f"{PARAMETER_NAMES[0]}", fontsize=11)
+    # fig.supylabel(f"{PARAMETER_NAMES[8]}", fontsize=11)
 
-    # # # add label on right for colorbars
-    fig.text(
-        0.95,
-        0.5,
-        "Proportion of hospitalization-causing infectors in age group",
-        va="center",
-        rotation="vertical",
-        fontsize=11,
-    )
+    # # # # add label on right for colorbars
+    # fig.text(
+    #     0.95,
+    #     0.5,
+    #     "Proportion of hospitalization-causing infectors in age group",
+    #     va="center",
+    #     rotation="vertical",
+    #     fontsize=11,
+    # )
 
     # # move figure to make space for colorbar
     # fig.subplots_adjust(right=0.8)
@@ -2367,11 +2368,11 @@ if __name__ == "__main__":
     # sm.set_array([])
     # cbar = plt.colorbar(sm, cax=cbar_ax, label="Proportion of hospitalizors in age group")
 
-    plt.tight_layout()
-    plt.savefig(
-        f"Figures/heatmaps_hospitalizors_ExponentialDipp25_{SHORT_PNAMES[0]}_{SHORT_PNAMES[8]}.png",
-        dpi=300,
-    )
+    # plt.tight_layout()
+    # plt.savefig(
+    #     f"Figures/heatmaps_hospitalizors_ExponentialDipp25_{SHORT_PNAMES[0]}_{SHORT_PNAMES[8]}.png",
+    #     dpi=300,
+    # )
 
     # # # args = (lockdown, POINTS, STATE0, p_time_to_obs, option1, option2, NAG)
     # # # plot_time_series_for_parameters(args, run_save_path, target_p1=0.250, target_p2=-0.299, p1=2, p2=8)
