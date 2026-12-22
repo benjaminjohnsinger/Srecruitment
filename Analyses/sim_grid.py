@@ -190,6 +190,42 @@ def source_chain_flags(source, betat=None, lhs=None):
     )
 
 
+def _load_grid_source_chain(source, betat=None, lhs=None):
+    pathogen, seed, lockdown, option1, option2, prune = simulation_options(source)
+    source_betat, source_lhs = source_chain_flags(source, betat, lhs)
+    chain = load_mcmc_chain(
+        pathogen,
+        seed,
+        lockdown,
+        option1,
+        option2,
+        prune=prune,
+        prefix="",
+        just_chain=True,
+        betat=source_betat,
+        lhs=source_lhs,
+    )
+    if chain is None or chain.ndim != 2 or not len(chain):
+        raise ValueError(
+            f"No usable MCMC samples for {pathogen}; check the source settings and prune count"
+        )
+    return chain
+
+
+def median_source_parameters(good_simulations, NAG=7):
+    parameters = []
+    for source in good_simulations:
+        pathogen, seed, lockdown, option1, option2, _ = simulation_options(source)
+        chain = _load_grid_source_chain(source)
+        parameters.append(
+            consistent_x_from_DE(
+                pathogen, lockdown, option1, option2, seed,
+                NAG=NAG, x_DE=np.median(chain, axis=0),
+            )
+        )
+    return parameters
+
+
 def parameter_space(
     good_simulations, NAG=7, n_samples=None, betat=None, lhs=None, cross_immunity=None
 ):
@@ -240,23 +276,7 @@ def parameter_space(
             pathogen, seed, lockdown, option1, option2, prune = simulation_options(
                 pathogen_info
             )
-            source_betat, source_lhs = source_chain_flags(pathogen_info, betat, lhs)
-            chain = load_mcmc_chain(
-                pathogen,
-                seed,
-                lockdown,
-                option1,
-                option2,
-                prune=prune,
-                prefix="",
-                just_chain=True,
-                betat=source_betat,
-                lhs=source_lhs,
-            )
-            if chain is None or chain.ndim != 2 or not len(chain):
-                raise ValueError(
-                    f"No usable MCMC samples for {pathogen}; check the source settings and prune count"
-                )
+            chain = _load_grid_source_chain(pathogen_info, betat, lhs)
             # draw n_samples randomly from the chain
             sampled_xs = chain[
                 np.random.choice(chain.shape[0], size=n_samples, replace=True)
@@ -1399,16 +1419,23 @@ def add_line_of_best_fit(ax, x_vals, y_vals):
 
 
 def add_pathogen_labels(
-    ax, good_simulations, p1=0, p2=8, NAG=7, color=None, r0_base=15
+    ax, good_simulations, p1=0, p2=8, NAG=7, color=None, r0_base=15,
+    label_parameters=None,
 ):
     if color is None:
         color = ["white"] * len(good_simulations)
+    if label_parameters is not None and len(label_parameters) != len(good_simulations):
+        raise ValueError("Label parameters must match the number of fit sources")
     for i, pathogen_info in enumerate(good_simulations):
         pathogen, seed, lockdown, option1, option2, prune = simulation_options(
             pathogen_info
         )
-        x = consistent_x_from_DE(
-            pathogen, lockdown, option1, option2, seed, NAG=NAG, prefix="emcee_median_"
+        x = (
+            consistent_x_from_DE(
+                pathogen, lockdown, option1, option2, seed, NAG=NAG, prefix="emcee_median_"
+            )
+            if label_parameters is None
+            else label_parameters[i]
         )
         if p1 == 0:
             val1 = r0_base * x[2] / x[0]
@@ -1591,6 +1618,7 @@ def generate_2d_heatmap_plot(
     cbar=True,
     pathogen_vals=None,
     r0_base=15,
+    label_parameters=None,
     **kwargs,
 ):
     """Generates the heatmap/histogram background with simply the main pathogens overlaid."""
@@ -1699,6 +1727,7 @@ def generate_2d_heatmap_plot(
         color=pathogen_colors,
         NAG=NAG,
         r0_base=r0_base,
+        label_parameters=label_parameters,
     )
 
     ax.set_xlabel(PARAMETER_NAMES[p1])

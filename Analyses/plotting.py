@@ -1553,9 +1553,9 @@ def calculate_infection_matrices_from_solution(
     age_hospital_matrix = hospital_infections_matrix.sum(axis=0)[
         ..., start_idx:end_idx
     ].mean(axis=-1)
-    age_infections_matrix = infections_matrix.sum(axis=0)[
-        ..., start_idx:end_idx
-    ].mean(axis=-1)
+    age_infections_matrix = infections_matrix.sum(axis=0)[..., start_idx:end_idx].mean(
+        axis=-1
+    )
     return jnp.stack([age_infections_matrix, age_hospital_matrix], axis=-1)
 
 
@@ -1603,8 +1603,12 @@ def get_infection_matrix(
                 f"Simulation failed for {source.controls.pathogen.full_name}."
             )
         age_matrices = calculate_infection_matrices_from_solution(
-            solution, params, NAG=NAG, hospitalizations=hospitalizations,
-            start_idx=start_idx, end_idx=end_idx,
+            solution,
+            params,
+            NAG=NAG,
+            hospitalizations=hospitalizations,
+            start_idx=start_idx,
+            end_idx=end_idx,
         )
         return age_matrices[..., 0], age_matrices[..., 1]
     else:
@@ -1616,8 +1620,12 @@ def get_infection_matrix(
             params = x_to_params(x, source.controls, NAG=NAG)
             solution = run_simulation(params, STATE0, int(POINTS[-1]), POINTS, NAG=NAG)
             matrices = calculate_infection_matrices_from_solution(
-                solution, params, NAG=NAG, hospitalizations=hospitalizations,
-                start_idx=start_idx, end_idx=end_idx,
+                solution,
+                params,
+                NAG=NAG,
+                hospitalizations=hospitalizations,
+                start_idx=start_idx,
+                end_idx=end_idx,
             )
             return matrices, solution.result == RESULTS.successful
 
@@ -2137,8 +2145,12 @@ def plot_reemergent_transmission_figure(
             raise ValueError(f"No re-emergent season specified for {pathogen}.")
         year = season_years[pathogen]
         matrix, _ = get_infection_matrix(
-            source, NAG, census_age_pop, prefix=prefix,
-            start_date=f"{year}-10-01", end_date=f"{year + 1}-10-01",
+            source,
+            NAG,
+            census_age_pop,
+            prefix=prefix,
+            start_date=f"{year}-10-01",
+            end_date=f"{year + 1}-10-01",
         )
         matrices.append(matrix / census_age_pop[:, None])
 
@@ -2164,9 +2176,7 @@ def plot_reemergent_transmission_figure(
         ax.set_title(nice_names.get(pathogen, pathogen))
         ax.label_outer()
     last_row_count = len(sources) - (nrows - 1) * ncols
-    axes[-1, (last_row_count - 1) // 2].set_xlabel(
-        "Transmitting age group", fontsize=9
-    )
+    axes[-1, (last_row_count - 1) // 2].set_xlabel("Transmitting age group", fontsize=9)
     fig.supylabel("Contracting age group", fontsize=9)
     cax = fig.add_subplot(container[0, 2])
     sm = colormaps.ScalarMappable(
@@ -4345,9 +4355,10 @@ def plot_heatmaps_and_best_fit(
     NAG=7,
     fit_line=True,
 ):
-    from sim_grid import generate_2d_heatmap_plot
+    from sim_grid import generate_2d_heatmap_plot, median_source_parameters
 
     sources.validate_distinct_pathogens()
+    label_parameters = median_source_parameters(good_simulations, NAG=NAG)
     gs = fig.add_gridspec(2, 3, height_ratios=[1, 1], hspace=0.6)
     fit_ax = fig.add_subplot(gs[0, :])
     axes_hm = [fig.add_subplot(gs[1, i]) for i in range(3)]
@@ -4361,6 +4372,7 @@ def plot_heatmaps_and_best_fit(
         outcome="suppression_length",
         cbar=True,
         r0_base=r0_base,
+        label_parameters=label_parameters,
     )
     generate_2d_heatmap_plot(
         axes_hm[1],
@@ -4372,6 +4384,7 @@ def plot_heatmaps_and_best_fit(
         outcome="infectors_in_group_0123",
         cbar=True,
         r0_base=r0_base,
+        label_parameters=label_parameters,
     )
     generate_2d_heatmap_plot(
         axes_hm[2],
@@ -4383,6 +4396,7 @@ def plot_heatmaps_and_best_fit(
         outcome="excess_susceptibility",
         cbar=True,
         r0_base=r0_base,
+        label_parameters=label_parameters,
     )
     # generate_2d_heatmap_plot(axes_hm[2], run_save_path, good_simulations, NAG=NAG, p1=0, p2=8, outcome="infectors_in_group_6", cbar=True, r0_base=r0_base)
     for ax in axes_hm:
@@ -4426,7 +4440,7 @@ def plot_heatmaps_and_best_fit(
             n_iterations=10000,
         )
     else:
-        x = np.linspace(1, 7, 100)
+        x = np.linspace(1, 12, 100)
         y = 1 - 1 / x
         fit_ax.plot(x, y, color="k", linewidth=0.5, zorder=0)
         # label with "1 - 1/R0" in the middle of the line
@@ -4454,9 +4468,9 @@ def plot_heatmaps_and_best_fit(
     ]
     fit_ax.legend(handles, labels, frameon=False, fontsize=6, loc="lower right", ncol=2)
     fit_ax.set_xscale("log")
-    fit_ax.set_xticks([1, 2, 3, 4, 5, 6, 7])
-    fit_ax.set_xticklabels([1, 2, 3, 4, 5, 6, 7])
-    fit_ax.set_xlim(1, 7)
+    fit_ax.set_xticks([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+    fit_ax.set_xticklabels([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+    fit_ax.set_xlim(1, 12)
     fit_ax.set_ylim(0, 0.95)
     fit_ax.set_xlabel("Basic reproduction number (log scale)")
     fit_ax.set_ylabel("Immunity from first infection")
@@ -6221,14 +6235,14 @@ if __name__ == "__main__":
     # )
     # plt.savefig("Figures/test_stochastic.png")
     # # walkers = [32, 34, 34, 34, 32, 32]
-    print_infection_table(
-        sources,
-        POINTS,
-        STATE0,
-        n_samples=args.n_samples,
-        random_seed=args.seed,
-        season_start=None,
-    )
+    # print_infection_table(
+    #     sources,
+    #     POINTS,
+    #     STATE0,
+    #     n_samples=args.n_samples,
+    #     random_seed=args.seed,
+    #     season_start=None,
+    # )
     # # fig, axes_A = plt.subplots(2, 3, figsize=(8.5, 6))
     # # plot_fits_and_sus(axes_A, sources, POINTS, STATE0, PERIOD, daily_hospitalization_rates, colors, n_samples=10)
     # # plt.tight_layout()
@@ -6366,28 +6380,26 @@ if __name__ == "__main__":
     # plt.savefig(f"Figures/Figure3_new.pdf", dpi=300)
     # plt.close()
 
-    # # ==========================================
-    # # Figure 4: HIT and heat-blobs
-    # # ==========================================
-    # from sim_grid import generate_2d_heatmap_plot
+    # ==========================================
+    # Figure 4: HIT and heat-blobs
+    # ==========================================
+    from sim_grid import generate_2d_heatmap_plot
 
-    # good_simulations = load_analysis_sources(args.config, "sim_grid")
-    # run_save_path = (
-    #     "Outputs/sim_grid_lh_n80000_chunk10000_seed260728_lockdownExponentialODipp25_2d"
-    # )
-    # fig = plt.figure(figsize=(5.25, 4.5))
-    # plot_heatmaps_and_best_fit(
-    #     fig,
-    #     sources,
-    #     colors,
-    #     run_save_path,
-    #     good_simulations,
-    #     r0_base,
-    #     NAG=NAG,
-    #     fit_line=False,
-    # )
-    # plt.savefig(f"Figures/Figure4_newish.pdf", dpi=1000)
-    # plt.close()
+    good_simulations = load_analysis_sources(args.config, "sim_grid", "new")
+    run_save_path = "Outputs/sim_grid_lh_n80000_chunk10000_seed260728_lockdownExponentialODipp25_dpxcvxsacbbclumty_flexagep05_sources6abea9efc1f6_2d"
+    fig = plt.figure(figsize=(5.25, 4.5))
+    plot_heatmaps_and_best_fit(
+        fig,
+        sources,
+        colors,
+        run_save_path,
+        good_simulations,
+        r0_base,
+        NAG=NAG,
+        fit_line=False,
+    )
+    plt.savefig(f"Figures/Figure4_new.pdf", dpi=1000)
+    plt.close()
 
     # # fig, axes = plt.subplots(1, 6, figsize=(6.5, 1.5), constrained_layout=True)
     # # sample_size = 400
