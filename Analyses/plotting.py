@@ -1524,8 +1524,9 @@ def plot_relative_age_incidence(
 
 
 def calculate_infection_matrices_from_solution(
-    solution, params, NAG=7, hospitalizations=False
+    solution, params, NAG=7, hospitalizations=False, start_idx=0, end_idx=None
 ):
+    """Average transmission over the selected time indices (all times by default)."""
     # find total observed infections each season in each age group
     values = solution.ys.T
     shaped_values = values[1:, :].reshape((1 + 2 * N_S, NAG, -1))
@@ -1549,8 +1550,12 @@ def calculate_infection_matrices_from_solution(
         * params.p_obs[:, None, None, None]
         * params.obs_age[None, :, None, None]
     )
-    age_hospital_matrix = hospital_infections_matrix.sum(axis=0)[:1553].mean(axis=-1)
-    age_infections_matrix = infections_matrix.sum(axis=0)[:1553].mean(axis=-1)
+    age_hospital_matrix = hospital_infections_matrix.sum(axis=0)[
+        ..., start_idx:end_idx
+    ].mean(axis=-1)
+    age_infections_matrix = infections_matrix.sum(axis=0)[
+        ..., start_idx:end_idx
+    ].mean(axis=-1)
     return jnp.stack([age_infections_matrix, age_hospital_matrix], axis=-1)
 
 
@@ -1561,13 +1566,26 @@ def get_infection_matrix(
     samples=None,
     hospitalizations=False,
     prefix="",
+    *,
+    start_date=None,
+    end_date=None,
 ):
+    """Get transmission matrices, optionally averaged over [start_date, end_date)."""
     from likelihood import run_simulation
 
     PERIOD = pd.date_range(
         start=pd.to_datetime("2015-10-01"), end=pd.to_datetime("2025-10-01"), freq="D"
     )
     POINTS = np.array(date_to_t(PERIOD))
+    start = PERIOD[0] if start_date is None else pd.Timestamp(start_date)
+    end = (
+        PERIOD[-1] + pd.Timedelta(days=1)
+        if end_date is None
+        else pd.Timestamp(end_date)
+    )
+    if not PERIOD[0] <= start < end <= PERIOD[-1] + pd.Timedelta(days=1):
+        raise ValueError("Transmission dates must be within 2015-10-01 to 2025-10-02.")
+    start_idx, end_idx = PERIOD.searchsorted([start, end])
     ## Initial conditions
     STATE0 = jnp.zeros((2 * N_S + 1, NAG))
     STATE0 = STATE0.at[0, :].set(census_age_pop - 1)
@@ -1580,8 +1598,13 @@ def get_infection_matrix(
         _, x, _ = load_optimization_results(prefix, source.controls, source.seed)
         params = x_to_params(x, source.controls, NAG=NAG)
         solution = run_simulation(params, STATE0, int(POINTS[-1]), POINTS, NAG=NAG)
+        if solution.result != RESULTS.successful:
+            raise RuntimeError(
+                f"Simulation failed for {source.controls.pathogen.full_name}."
+            )
         age_matrices = calculate_infection_matrices_from_solution(
-            solution, params, NAG=NAG, hospitalizations=hospitalizations
+            solution, params, NAG=NAG, hospitalizations=hospitalizations,
+            start_idx=start_idx, end_idx=end_idx,
         )
         return age_matrices[..., 0], age_matrices[..., 1]
     else:
@@ -1592,11 +1615,17 @@ def get_infection_matrix(
         def get_matrix(x):
             params = x_to_params(x, source.controls, NAG=NAG)
             solution = run_simulation(params, STATE0, int(POINTS[-1]), POINTS, NAG=NAG)
-            return calculate_infection_matrices_from_solution(
-                solution, params, NAG=NAG, hospitalizations=hospitalizations
+            matrices = calculate_infection_matrices_from_solution(
+                solution, params, NAG=NAG, hospitalizations=hospitalizations,
+                start_idx=start_idx, end_idx=end_idx,
             )
+            return matrices, solution.result == RESULTS.successful
 
-        age_matrices = jax.vmap(get_matrix)(random_samples)
+        age_matrices, successful = jax.vmap(get_matrix)(random_samples)
+        if not np.all(successful):
+            raise RuntimeError(
+                f"Simulation failed for {source.controls.pathogen.full_name}."
+            )
         return age_matrices[..., 0], age_matrices[..., 1]
 
 
@@ -2074,6 +2103,79 @@ def plot_age_figure(
     add_panel_label(ax_top[0, 0], "A", fig)
     add_panel_label(ax_mid[0, 0], "B", fig)
     add_panel_label(ax_bottom[0, 0], "C", fig)
+
+
+def plot_reemergent_transmission_figure(
+    sources: FitSourceSet,
+    NAG,
+    census_age_pop,
+    age_group_names,
+    *,
+    prefix="emcee_",
+):
+    """Return a standalone Figure 3A and its axes for re-emergent seasons.
+
+    Seasons run from October 1 (inclusive) to October 1 (exclusive):
+    AdV 2020/21; RSV, HMPV and PIV 2021/22; IAV 2022/23; IBV 2024/25.
+    Source order and the point-estimate heatmap formatting of Figure 3A
+    are retained, without a panel label. Subsets of pathogens are supported.
+    """
+    sources.validate_distinct_pathogens()
+    season_years = {
+        "Adenovirus": 2020,
+        "RSV": 2021,
+        "Metapneumovirus": 2021,
+        "Parainfluenza": 2021,
+        "Parainfluenza3": 2021,
+        "InfluenzaA": 2022,
+        "InfluenzaB": 2024,
+    }
+    matrices = []
+    for source in sources:
+        pathogen = source.controls.pathogen.full_name
+        if pathogen not in season_years:
+            raise ValueError(f"No re-emergent season specified for {pathogen}.")
+        year = season_years[pathogen]
+        matrix, _ = get_infection_matrix(
+            source, NAG, census_age_pop, prefix=prefix,
+            start_date=f"{year}-10-01", end_date=f"{year + 1}-10-01",
+        )
+        matrices.append(matrix / census_age_pop[:, None])
+
+    ncols = min(3, len(sources))
+    nrows = (len(sources) + ncols - 1) // ncols
+    fig = plt.figure(figsize=(5, 1.6 * nrows), layout="constrained")
+    container = fig.add_gridspec(
+        1, 4, width_ratios=[0.01, 0.9, 0.02, 0.01], wspace=0.12
+    )
+    grid = container[0, 1].subgridspec(nrows, ncols, wspace=0.08, hspace=0.01)
+    axes = np.empty((nrows, ncols), dtype=object)
+    for i in range(nrows * ncols):
+        row, col = divmod(i, ncols)
+        ax = fig.add_subplot(grid[row, col], sharex=axes[0, col] if row else None)
+        axes[row, col] = ax
+        if i >= len(sources):
+            ax.axis("off")
+            continue
+        plot_infection_matrix(
+            ax, NAG=NAG, age_group_names=age_group_names, matrix=matrices[i]
+        )
+        pathogen = sources[i].controls.pathogen.full_name
+        ax.set_title(nice_names.get(pathogen, pathogen))
+        ax.label_outer()
+    last_row_count = len(sources) - (nrows - 1) * ncols
+    axes[-1, (last_row_count - 1) // 2].set_xlabel(
+        "Transmitting age group", fontsize=9
+    )
+    fig.supylabel("Contracting age group", fontsize=9)
+    cax = fig.add_subplot(container[0, 2])
+    sm = colormaps.ScalarMappable(
+        cmap="viridis", norm=mcolors.Normalize(vmin=0, vmax=1)
+    )
+    cbar = fig.colorbar(sm, cax=cax)
+    cbar.set_label("Population-weighted transmission", fontsize=9, labelpad=8)
+    cbar.ax.tick_params(labelsize=8)
+    return fig, axes
 
 
 def plot_age_profiles(ax, pathogens):
@@ -4483,6 +4585,7 @@ nice_parameter_names = {
     "AGE_OBS_7": "disease susceptibility ≥65y",
 }
 
+
 def plot_correlation_matrix_difference(
     ax, chain1, chain2, param_names1, param_names2, select_param_names, cbar=True
 ):
@@ -5208,7 +5311,7 @@ def load_country_contact_matrices(
     """Load processed Mistry school-age matrices, keyed by country filename."""
     prefix = "KP_sac_contact_all_Mistry_"
     paths = {
-        path.stem[len(prefix):]: path
+        path.stem[len(prefix) :]: path
         for path in Path(directory).glob(f"{prefix}*.csv")
     }
     if countries is not None:
@@ -5269,9 +5372,7 @@ def generate_perturbed_suppression_durations(
     dates = pd.to_datetime(points, unit="D", origin="unix")
     if not dates.equals(pd.date_range(dates[0], periods=len(dates), freq="MS")):
         raise ValueError("points must be consecutive month starts")
-    anchor_idx = (
-        int(np.searchsorted(points, date_to_t("2020-01-01"), side="right")) - 1
-    )
+    anchor_idx = int(np.searchsorted(points, date_to_t("2020-01-01"), side="right")) - 1
     if not 0 < anchor_idx < len(points) - 2:
         raise ValueError("points must include months before and after 2020-01-01")
     if not isinstance(n_samples, (int, np.integer)) or n_samples < 1:
@@ -5383,7 +5484,9 @@ def plot_simulated_suppression_violin(axes, sources: FitSourceSet, durations, co
     ):
         data = pd.Series(row).dropna()
         if data.empty:
-            raise ValueError(f"No valid durations for {source.controls.pathogen.full_name}")
+            raise ValueError(
+                f"No valid durations for {source.controls.pathogen.full_name}"
+            )
         ymax = max(
             ymax,
             plot_single_pathogen_violin(
@@ -5430,10 +5533,10 @@ def plot_suppression_order_sensitivity(
 
     points = np.asarray(points)
     anchor_t = date_to_t(pd.to_datetime("2020-01-01"))
-    anchor_idx = int(np.searchsorted(points, anchor_t, side="right"))-1
+    anchor_idx = int(np.searchsorted(points, anchor_t, side="right")) - 1
     perturbations = max_perturbation * np.linspace(0, 1, n_perturbations)
     perturbations = np.asarray(perturbations, dtype=float)
-    canonical_order = np.asarray([3,2,0,1,4,5])
+    canonical_order = np.asarray([3, 2, 0, 1, 4, 5])
     if points.ndim != 1 or len(points) < 4 or not np.all(np.isfinite(points)):
         raise ValueError("points must be a finite one-dimensional simulation grid")
     if np.any(np.diff(points) <= 0):
@@ -5441,7 +5544,9 @@ def plot_suppression_order_sensitivity(
     if not isinstance(anchor_idx, (int, np.integer)) or not (
         0 < anchor_idx < len(points) - 2
     ):
-        raise ValueError("anchor_idx must leave incidence points before and after the anchor")
+        raise ValueError(
+            "anchor_idx must leave incidence points before and after the anchor"
+        )
     if (
         perturbations.ndim != 1
         or not len(perturbations)
@@ -5451,7 +5556,9 @@ def plot_suppression_order_sensitivity(
         raise ValueError(
             "perturbations must be a non-empty array of finite non-negative standard deviations"
         )
-    if canonical_order.ndim != 1 or not np.array_equal(np.sort(canonical_order), np.arange(len(sources))):
+    if canonical_order.ndim != 1 or not np.array_equal(
+        np.sort(canonical_order), np.arange(len(sources))
+    ):
         raise ValueError("canonical_order must be a permutation of source indices")
     if not isinstance(n_samples, (int, np.integer)) or n_samples < 1:
         raise ValueError("n_samples must be a positive integer")
@@ -5482,6 +5589,7 @@ def plot_suppression_order_sensitivity(
     valid_pairs = np.ones((len(perturbations), n_samples), dtype=bool)
     simulations = []
     for source in sources:
+
         def suppression_duration(x, controls=source.controls):
             params = x_to_params(x, controls, NAG=NAG)
             solution = run_simulation(params, state0, int(points[-1]), points, NAG=NAG)
@@ -5534,7 +5642,9 @@ def plot_suppression_order_sensitivity(
                 RuntimeWarning,
             )
     ax.plot(perturbations, distances, color="k")
-    ax.set_xlabel(f"Perturbation to {nice_parameter_names[parameter]} ({math_names[parameter]})")
+    ax.set_xlabel(
+        f"Perturbation to {nice_parameter_names[parameter]} ({math_names[parameter]})"
+    )
     ax.set_ylabel("Difference from observed order")
     return distances
 
@@ -6071,13 +6181,53 @@ if __name__ == "__main__":
     seeds = [source.seed for source in sources]
     pruners = [source.prune for source in sources]
 
+    # fig, ax = plt.subplots(figsize=(4, 4))
+    # for source, color in zip(sources, colors):
+    #     plot_r0_vs_population_immunity(
+    #         ax,
+    #         source,
+    #         color,
+    #         POINTS,
+    #         STATE0,
+    #         n_samples=100,
+    #         summary="min",
+    #         r0_base=r0_base,
+    #     )
+    # x = np.linspace(1, 12, 100)
+    # y = 1 - 1 / x
+    # ax.plot(x, y, color="k", linewidth=0.5, zorder=0)
+    # plt.savefig("Figures/test_scatter_pop_min_new.png", dpi=300)
+    # plt.close()
+
+    # fig, ax = plt.subplots(figsize=(4, 4))
+    # for source, color in zip(sources, colors):
+    #     plot_r0_vs_population_immunity(
+    #         ax,
+    #         source,
+    #         color,
+    #         POINTS,
+    #         STATE0,
+    #         n_samples=100,
+    #         summary="max",
+    #         r0_base=r0_base,
+    #     )
+    # x = np.linspace(1, 12, 100)
+    # y = 1 - 1 / x
+    # ax.plot(x, y, color="k", linewidth=0.5, zorder=0)
+    # plt.savefig("Figures/test_scatter_pop_max_new.png", dpi=300)
+
     # fig, ax = plot_stochastic_fits(
     #     sources, POINTS, STATE0, n_simulations=400, colors=colors
     # )
     # plt.savefig("Figures/test_stochastic.png")
     # # walkers = [32, 34, 34, 34, 32, 32]
     print_infection_table(
-        sources, POINTS, STATE0, n_samples=args.n_samples, random_seed=args.seed, season_start=None
+        sources,
+        POINTS,
+        STATE0,
+        n_samples=args.n_samples,
+        random_seed=args.seed,
+        season_start=None,
     )
     # # fig, axes_A = plt.subplots(2, 3, figsize=(8.5, 6))
     # # plot_fits_and_sus(axes_A, sources, POINTS, STATE0, PERIOD, daily_hospitalization_rates, colors, n_samples=10)
@@ -6220,11 +6370,23 @@ if __name__ == "__main__":
     # # Figure 4: HIT and heat-blobs
     # # ==========================================
     # from sim_grid import generate_2d_heatmap_plot
+
     # good_simulations = load_analysis_sources(args.config, "sim_grid")
-    # run_save_path = "Outputs/sim_grid_lh_n80000_chunk10000_seed260728_lockdownExponentialODipp25_2d"
+    # run_save_path = (
+    #     "Outputs/sim_grid_lh_n80000_chunk10000_seed260728_lockdownExponentialODipp25_2d"
+    # )
     # fig = plt.figure(figsize=(5.25, 4.5))
-    # plot_heatmaps_and_best_fit(fig, sources, colors, run_save_path, good_simulations, r0_base, NAG=NAG, fit_line=False)
-    # plt.savefig(f"Figures/Figure4.pdf", dpi=1000)
+    # plot_heatmaps_and_best_fit(
+    #     fig,
+    #     sources,
+    #     colors,
+    #     run_save_path,
+    #     good_simulations,
+    #     r0_base,
+    #     NAG=NAG,
+    #     fit_line=False,
+    # )
+    # plt.savefig(f"Figures/Figure4_newish.pdf", dpi=1000)
     # plt.close()
 
     # # fig, axes = plt.subplots(1, 6, figsize=(6.5, 1.5), constrained_layout=True)
