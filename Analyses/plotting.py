@@ -6245,7 +6245,21 @@ if __name__ == "__main__":
     seeds = [source.seed for source in sources]
     pruners = [source.prune for source in sources]
 
-
+    fig, violin_axes = plt.subplots(1, 6, figsize=(4.5, 3), sharey=True)
+    suppression_violin(
+        violin_axes,
+        flunet_pathogens,
+        colors,
+        left_annotations=kpsc_suppression_durations(
+            pathogens, zhao_definition=True
+        ),
+        zhao_definition=True,
+    )
+    for ax in violin_axes[1:]:
+        ax.tick_params(axis="y", left=False, labelleft=False)
+    plt.tight_layout()
+    plt.savefig("Figures/suppression_violin_zhao.png", dpi=300)
+    plt.close()
 
     # fig, ax = plt.subplots(figsize=(4, 4))
     # for source, color in zip(sources, colors):
@@ -6441,7 +6455,7 @@ if __name__ == "__main__":
     # ==========================================
     # Figure 4: HIT and heat-blobs
     # ==========================================
-    from sim_grid import generate_2d_heatmap_plot
+    # from sim_grid import generate_2d_heatmap_plot
 
     # good_simulations = load_analysis_sources(args.config, "sim_grid", "new")
     # run_save_path = "Outputs/sim_grid_lh_n80000_chunk10000_seed260728_lockdownExponentialODipp25_dpxcvxsacbbclumty_flexagep05_sources6abea9efc1f6_2d"
