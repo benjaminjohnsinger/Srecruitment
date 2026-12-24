@@ -127,6 +127,62 @@ def _inverse_transform_first_param(x):
     return x.at[..., 0].set(_beta_from_transformed(x[..., 0]))
 
 
+def _logit_parameter_indices(param_names, bounds, names, transform_first_param=False):
+    if len(set(names)) != len(names):
+        raise ValueError("Logit parameter names must be unique.")
+    missing = set(names) - set(param_names)
+    if missing:
+        raise ValueError(f"Unknown logit parameters: {sorted(missing)}")
+    indices = tuple(i for i, name in enumerate(param_names) if name in names)
+    if transform_first_param and 0 in indices:
+        raise ValueError("BETA cannot use both the betat and logit transformations.")
+    for index in indices:
+        lower, upper = bounds[index]
+        if not 0 <= lower < upper <= 1:
+            raise ValueError(
+                f"Logit parameter {param_names[index]} must have bounds within [0, 1]."
+            )
+    return indices
+
+
+def _logit_run_label(param_names, indices):
+    return "_logit-" + "-".join(param_names[i] for i in indices) if indices else ""
+
+
+def _to_sampling_space(x, transform_first_param=False, logit_indices=()):
+    x = _transform_first_param(x) if transform_first_param else jnp.asarray(x)
+    for index in logit_indices:
+        value = x[..., index]
+        x = x.at[..., index].set(jnp.log(value) - jnp.log1p(-value))
+    return x
+
+
+def _to_physical_space(x, transform_first_param=False, logit_indices=()):
+    x = _inverse_transform_first_param(x) if transform_first_param else jnp.asarray(x)
+    for index in logit_indices:
+        x = x.at[..., index].set(jax.nn.sigmoid(x[..., index]))
+    return x
+
+
+def _sampling_log_jacobian(x, transform_first_param=False, logit_indices=()):
+    result = (
+        _first_param_transformed_log_jacobian(x)
+        if transform_first_param
+        else jnp.zeros(jnp.asarray(x).shape[:-1])
+    )
+    for index in logit_indices:
+        value = x[..., index]
+        result = result - jax.nn.softplus(-value) - jax.nn.softplus(value)
+    return result
+
+
+def _initialization_scale(x, logit_indices):
+    scale = jnp.asarray(x)
+    for index in logit_indices:
+        scale = scale.at[index].set(jnp.maximum(jnp.abs(scale[index]), 1.0))
+    return scale
+
+
 def _initial_positions_around_fit(
     key,
     fit,
@@ -135,6 +191,7 @@ def _initial_positions_around_fit(
     transform_first_param=False,
     spread=0.03,
     param_names=None,
+    logit_indices=(),
 ):
     fit = jnp.asarray(fit)
     bounds = jnp.asarray(bounds)
@@ -147,19 +204,25 @@ def _initial_positions_around_fit(
     if np.any(bounds[:, 0] >= bounds[:, 1]):
         raise ValueError("Each target parameter must have increasing bounds.")
 
-    if transform_first_param:
-        fit = _transform_first_param(fit)
-        lower_bounds = bounds[:, 0].at[0].set(_beta_to_transformed(bounds[0, 0]))
-        upper_bounds = bounds[:, 1].at[0].set(_beta_to_transformed(bounds[0, 1]))
-    else:
-        lower_bounds, upper_bounds = bounds[:, 0], bounds[:, 1]
+    fit = _to_sampling_space(fit, transform_first_param, logit_indices)
+    if not np.isfinite(fit).all():
+        raise ValueError(
+            "The evosax fit must be finite in sampling space; "
+            "logit values must be strictly between 0 and 1."
+        )
+    lower_bounds = _to_sampling_space(
+        bounds[:, 0], transform_first_param, logit_indices
+    )
+    upper_bounds = _to_sampling_space(
+        bounds[:, 1], transform_first_param, logit_indices
+    )
 
     key, subkey = jax.random.split(key)
     perturbations = (
         jax.random.uniform(
             subkey, shape=(n_walkers, len(fit)), minval=-spread, maxval=spread
         )
-        * fit
+        * _initialization_scale(fit, logit_indices)
     )
     positions = jnp.clip(
         fit[jnp.newaxis, :] + perturbations,
@@ -193,6 +256,7 @@ def _evosax_initial_positions(
     bounds,
     transform_first_param=False,
     param_names=None,
+    logit_indices=(),
 ):
     _, fit, _ = load_optimization_results(
         "evosax_DE", pathogen, seed, lockdown, option1, option2
@@ -204,6 +268,7 @@ def _evosax_initial_positions(
         bounds,
         transform_first_param=transform_first_param,
         param_names=param_names,
+        logit_indices=logit_indices,
     )
 
 
@@ -223,6 +288,7 @@ def _init_worker(
     coupling_scale=1.0,
     rho_scale=1.0,
     mty_scale=1.0,
+    logit_indices=(),
 ):
     """This runs once on each worker process when the Pool starts up."""
     global _worker_log_posterior, CENSUS_AGE_POP
@@ -238,6 +304,7 @@ def _init_worker(
         coupling_scale=coupling_scale,
         rho_scale=rho_scale,
         mty_scale=mty_scale,
+        logit_indices=logit_indices,
     )
 
 
@@ -259,6 +326,7 @@ def get_emcee_model(
     coupling_scale=1.0,
     rho_scale=1.0,
     mty_scale=1.0,
+    logit_indices=(),
 ):
     if isinstance(pathogen, ControlParameters):
         if any(value is not None for value in (lockdown, option1, option2)):
@@ -287,16 +355,12 @@ def get_emcee_model(
     lower_bounds = jnp.asarray(bounds[:, 0])
     upper_bounds = jnp.asarray(bounds[:, 1])
 
-    if transform_first_param:
-        transformed_lower_bounds = lower_bounds.at[0].set(
-            _beta_to_transformed(lower_bounds[0])
-        )
-        transformed_upper_bounds = upper_bounds.at[0].set(
-            _beta_to_transformed(upper_bounds[0])
-        )
-    else:
-        transformed_lower_bounds = lower_bounds
-        transformed_upper_bounds = upper_bounds
+    transformed_lower_bounds = _to_sampling_space(
+        lower_bounds, transform_first_param, logit_indices
+    )
+    transformed_upper_bounds = _to_sampling_space(
+        upper_bounds, transform_first_param, logit_indices
+    )
 
     def log_posterior(x):
         in_bounds = jnp.all(
@@ -306,12 +370,11 @@ def get_emcee_model(
         )
 
         def _evaluate(p):
-            if transform_first_param:
-                p_model = _inverse_transform_first_param(p)
-                nll = likelihood(p_model)
-                return -nll + _first_param_transformed_log_jacobian(p)
-            nll = likelihood(p)
-            return -nll
+            p_model = _to_physical_space(p, transform_first_param, logit_indices)
+            nll = likelihood(p_model)
+            return -nll + _sampling_log_jacobian(
+                p, transform_first_param, logit_indices
+            )
 
         logp = jax.lax.cond(in_bounds, _evaluate, lambda p: -jnp.inf, x)
         logp = jnp.where(jnp.isnan(logp), -jnp.inf, logp)
@@ -321,14 +384,13 @@ def get_emcee_model(
 
 
 def _get_sampling_bounds(
-    pathogen, lockdown, option1, option2, NAG, transform_first_param
+    pathogen, lockdown, option1, option2, NAG, transform_first_param, logit_indices=()
 ):
     _, bounds = parameters_names_bounds(pathogen, lockdown, option1, option2, NAG=NAG)
     lower_bounds = jnp.asarray(bounds[:, 0])
     upper_bounds = jnp.asarray(bounds[:, 1])
-    if transform_first_param:
-        lower_bounds = lower_bounds.at[0].set(_beta_to_transformed(lower_bounds[0]))
-        upper_bounds = upper_bounds.at[0].set(_beta_to_transformed(upper_bounds[0]))
+    lower_bounds = _to_sampling_space(lower_bounds, transform_first_param, logit_indices)
+    upper_bounds = _to_sampling_space(upper_bounds, transform_first_param, logit_indices)
     return lower_bounds, upper_bounds
 
 
@@ -353,6 +415,7 @@ def run_emcee(
     transform_first_param=False,
     startx_in_sampling_space=False,
     progress_interval=1,
+    logit_indices=(),
 ):
     """Show a live progress bar, or print summaries every progress_interval steps."""
     if startx is None:
@@ -367,13 +430,16 @@ def run_emcee(
         option2,
         NAG,
         transform_first_param,
+        logit_indices,
     )
     startx = jnp.asarray(startx)
     if startx.ndim > 1:
         # When resuming, callers may pass walker positions; use one parameter vector for shape metadata.
         startx = startx[0]
-    if transform_first_param and (not startx_in_sampling_space):
-        startx = _transform_first_param(startx)
+    if not startx_in_sampling_space:
+        startx = _to_sampling_space(startx, transform_first_param, logit_indices)
+    if not np.isfinite(startx).all():
+        raise ValueError("Starting parameters must be finite in sampling space.")
 
     if initial_pos is None:
         # generate perturbations for all walkers
@@ -382,7 +448,7 @@ def run_emcee(
             jax.random.uniform(
                 subkey, shape=(num_walkers, len(startx)), minval=-spread, maxval=spread
             )
-            * startx
+            * _initialization_scale(startx, logit_indices)
         )
         candidates = startx[jnp.newaxis, :] + perturbations
         # ensure candidates are within bounds
@@ -521,10 +587,14 @@ def plot_traces(
     output_path=None,
     title=None,
     show_autocorrelation=False,
+    logit_indices=(),
 ):
     if param_names[0] == "BETA_TRANSFORMED":
         mcmc_samples = np.asarray(_inverse_transform_first_param(mcmc_samples))
         param_names = ["BETA"] + list(param_names[1:])
+    mcmc_samples = np.asarray(
+        _to_physical_space(mcmc_samples, logit_indices=logit_indices)
+    )
     if show_autocorrelation:
         tau, n_steps, segment = _trace_autocorrelation(mcmc_samples)
         param_names = [
@@ -609,6 +679,8 @@ def load_initial_positions(
     bounds,
     source_transform_first_param=False,
     transform_first_param=False,
+    source_logit_indices=(),
+    logit_indices=(),
 ):
     """Copy named parameters from the last ensemble; draw new ones within bounds.
 
@@ -677,10 +749,11 @@ def load_initial_positions(
         )
         indices = np.concatenate([indices, extra_indices])
     source_positions = source_positions[indices]
-    if source_transform_first_param and not transform_first_param:
-        source_positions = np.asarray(_inverse_transform_first_param(source_positions))
-    elif transform_first_param and not source_transform_first_param:
-        source_positions = np.asarray(_transform_first_param(source_positions))
+    source_positions = np.asarray(
+        _to_physical_space(
+            source_positions, source_transform_first_param, source_logit_indices
+        )
+    )
     positions = np.empty((n_walkers, len(param_names)))
     for index, name in enumerate(param_names):
         if name in source_param_names:
@@ -695,9 +768,13 @@ def load_initial_positions(
                     maxval=bounds[index, 1],
                 )
             )
-    sampling_bounds = bounds.copy()
-    if transform_first_param:
-        sampling_bounds[0] = np.asarray(_beta_to_transformed(jnp.asarray(bounds[0])))
+    physical_positions = positions.copy()
+    positions = np.asarray(
+        _to_sampling_space(positions, transform_first_param, logit_indices)
+    ).copy()
+    sampling_bounds = np.asarray(
+        _to_sampling_space(bounds.T, transform_first_param, logit_indices)
+    ).T
     if not np.isfinite(positions).all() or np.any(
         (positions < sampling_bounds[:, 0]) | (positions > sampling_bounds[:, 1])
     ):
@@ -705,9 +782,6 @@ def load_initial_positions(
             "Loaded positions must be finite and within the target parameter bounds."
         )
     if n_walkers > source_n_walkers:
-        physical_positions = positions
-        if transform_first_param:
-            physical_positions = np.asarray(_inverse_transform_first_param(positions))
         copied = np.array([name in source_param_names for name in param_names])
         spread = 0.03 * np.std(physical_positions[:source_n_walkers], axis=0)
         spread = np.where(spread > 0, spread, 0.001 * (bounds[:, 1] - bounds[:, 0]))
@@ -723,8 +797,9 @@ def load_initial_positions(
             )
         ).copy()
         additions[:, ~copied] = parents[:, ~copied]
-        if transform_first_param:
-            additions = np.asarray(_transform_first_param(additions))
+        additions = np.asarray(
+            _to_sampling_space(additions, transform_first_param, logit_indices)
+        )
         if not np.isfinite(additions).all():
             raise ValueError(
                 "Perturbed walker positions must be finite in sampling space."
@@ -734,7 +809,7 @@ def load_initial_positions(
 
 
 def latin_hypercube_initial_positions(
-    seed, n_walkers, bounds, transform_first_param=False
+    seed, n_walkers, bounds, transform_first_param=False, logit_indices=()
 ):
     """Draw one walker per Latin hypercube stratum over the physical parameter bounds.
 
@@ -752,8 +827,11 @@ def latin_hypercube_initial_positions(
         raise ValueError("Each parameter must have finite, increasing bounds.")
     sampler = qmc.LatinHypercube(d=bounds.shape[0], seed=seed)
     positions = qmc.scale(sampler.random(n_walkers), bounds[:, 0], bounds[:, 1])
-    if transform_first_param:
-        positions = np.asarray(_transform_first_param(positions))
+    positions = np.asarray(
+        _to_sampling_space(positions, transform_first_param, logit_indices)
+    )
+    if not np.isfinite(positions).all():
+        raise ValueError("Latin hypercube positions must be finite in sampling space.")
     return positions
 
 
@@ -775,6 +853,7 @@ def run_burn_in_for_pathogen(
     trace_dir=None,
     param_names=None,
     source_option1=None,
+    logit_indices=(),
 ):
     """Ramp one newly enabled feature, then return the final stage.
 
@@ -843,7 +922,7 @@ def run_burn_in_for_pathogen(
                 scale if fade_option == "ximm" else 1.0,
                 scale if fade_option == "bb" else 1.0,
                 scale if fade_option == "mty" else 1.0,
-            ),
+            ) + ((logit_indices,) if logit_indices else ()),
         ) as pool:
             sampler = run_emcee(
                 key,
@@ -864,6 +943,7 @@ def run_burn_in_for_pathogen(
                 transform_first_param=transform_first_param,
                 startx_in_sampling_space=True,
                 progress_interval=progress_interval,
+                logit_indices=logit_indices,
             )
         # Coordinates alone force recalculation of log probabilities at the new scale.
         initial_pos = sampler.get_last_sample().coords
@@ -886,6 +966,7 @@ def run_burn_in_for_pathogen(
                     )
                 ),
                 title=f"{pathogen} burn-in stage {stage}/{len(burn_in_schedule)}: {scale_name}={scale:g}",
+                logit_indices=logit_indices,
             )
         print(
             f"{pathogen}: {scale_name}={scale:g}, acceptance={np.mean(sampler.acceptance_fraction):.4f}",
@@ -894,12 +975,12 @@ def run_burn_in_for_pathogen(
     return sampler
 
 
-def _maximum_likelihood_sample(samples, log_prob, transform_first_param=False):
-    log_likelihood = np.asarray(log_prob)
-    if transform_first_param:
-        log_likelihood = log_likelihood - np.asarray(
-            _first_param_transformed_log_jacobian(samples)
-        )
+def _maximum_likelihood_sample(
+    samples, log_prob, transform_first_param=False, logit_indices=()
+):
+    log_likelihood = np.asarray(log_prob) - np.asarray(
+        _sampling_log_jacobian(samples, transform_first_param, logit_indices)
+    )
     valid = np.isfinite(log_likelihood) & np.all(np.isfinite(samples), axis=-1)
     if not np.any(valid):
         raise ValueError("The chain contains no finite likelihood samples.")
@@ -920,6 +1001,7 @@ def load_refined_chain_or_burnin(
     *,
     reinitialize=False,
     transform_first_param=False,
+    logit_indices=(),
 ):
     saved_samples, saved_log_prob = _load_saved_chain(
         refined_sample_path, refined_log_prob_path, n_walkers
@@ -936,12 +1018,12 @@ def load_refined_chain_or_burnin(
         burnin_log_prob = np.genfromtxt(burnin_log_prob_path, delimiter=",")
         burnin_log_prob = np.atleast_2d(burnin_log_prob).reshape(-1, n_walkers)
         best_sample = _maximum_likelihood_sample(
-            burnin_samples, burnin_log_prob, transform_first_param
+            burnin_samples, burnin_log_prob, transform_first_param, logit_indices
         )
         return burnin_samples, burnin_log_prob, best_sample, 0
 
     best_sample = _maximum_likelihood_sample(
-        saved_samples, saved_log_prob, transform_first_param
+        saved_samples, saved_log_prob, transform_first_param, logit_indices
     )
     thinned_size = chunk_size // thinning_factor
     completed_chunks = saved_samples.shape[0] // thinned_size
@@ -976,6 +1058,20 @@ if __name__ == "__main__":
     )
     add_control_arguments(parser)
     parser.add_argument("--seed", type=int, required=True)
+    parser.add_argument(
+        "--logit-parameters",
+        nargs="+",
+        default=[],
+        metavar="NAME",
+        help="Sample these named parameters in logit space (bounds must lie within [0, 1]); plots and result pickles remain in physical space.",
+    )
+    parser.add_argument(
+        "--source-logit-parameters",
+        nargs="+",
+        default=[],
+        metavar="NAME",
+        help="Named parameters stored in logit space in the source MCMC chain.",
+    )
     parser.add_argument(
         "--start-from-evosax",
         dest="start_from_evosax",
@@ -1059,6 +1155,24 @@ if __name__ == "__main__":
     except ValueError as exc:
         parser.error(str(exc))
     pathogen, lockdown, option1, option2 = controls.legacy_options()
+    param_names, bounds = parameters_names_bounds(
+        pathogen, lockdown, option1, option2, NAG=NAG
+    )
+    source_param_names, source_bounds = parameters_names_bounds(
+        pathogen, lockdown, source_controls.option1, option2, NAG=NAG
+    )
+    try:
+        logit_indices = _logit_parameter_indices(
+            param_names, bounds, args.logit_parameters, TRANSFORM_FIRST_PARAM
+        )
+        source_logit_indices = _logit_parameter_indices(
+            source_param_names, source_bounds, args.source_logit_parameters,
+            not args.source_untransformed,
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
+    logit_label = _logit_run_label(param_names, logit_indices)
+    run_label += logit_label
     if controls.fixed_age_index is not None and controls.fixed_age_index >= NAG:
         parser.error("--fixed_age_index must be less than the number of age groups")
     if controls.improved_covid_exclusion:
@@ -1128,6 +1242,7 @@ if __name__ == "__main__":
                 option2,
                 NAG=NAG,
                 transform_first_param=TRANSFORM_FIRST_PARAM,
+                logit_indices=logit_indices,
             )
         except (OSError, ValueError) as exc:
             parser.error(f"Likelihood data preflight failed for {pathogen}: {exc}")
@@ -1163,7 +1278,8 @@ if __name__ == "__main__":
         source_sample_path = args.source_sample_path or (
             f"Outputs/mcmc_samples_DESnooker_emcee{pathogen}_{lockdown}_"
             f"{source_option1}_{option2}_{seed}"
-            f"{'_betat' if source_transform_first_param else ''}_refined.csv"
+            f"{'_betat' if source_transform_first_param else ''}"
+            f"{_logit_run_label(source_param_names, source_logit_indices)}_refined.csv"
         )
         param_names, bounds = parameters_names_bounds(
             pathogen, lockdown, option1, option2, NAG=NAG
@@ -1181,6 +1297,7 @@ if __name__ == "__main__":
                 bounds,
                 transform_first_param=TRANSFORM_FIRST_PARAM,
                 param_names=param_names,
+                logit_indices=logit_indices,
             )
             print(f"Starting {pathogen} from the evosax fit.", flush=True)
         else:
@@ -1197,6 +1314,8 @@ if __name__ == "__main__":
                 bounds,
                 source_transform_first_param=source_transform_first_param,
                 transform_first_param=TRANSFORM_FIRST_PARAM,
+                source_logit_indices=source_logit_indices,
+                logit_indices=logit_indices,
             )
             print(f"Starting {pathogen} from {source_sample_path}", flush=True)
         trace_param_names = (
@@ -1223,6 +1342,7 @@ if __name__ == "__main__":
             trace_dir=burnin_trace_dir,
             param_names=trace_param_names,
             source_option1=source_option1,
+            logit_indices=logit_indices,
         )
         acceptance_fraction = np.mean(burnin_sampler.acceptance_fraction)
         print(f"Acceptance fraction: {acceptance_fraction:.4f}")
@@ -1273,17 +1393,16 @@ if __name__ == "__main__":
                     n_walkers,
                     bounds,
                     transform_first_param=TRANSFORM_FIRST_PARAM,
+                    logit_indices=logit_indices,
                 )
                 current_samples = initial_pos[np.newaxis]
                 current_log_prob = None
                 best_sample = initial_pos[0]
                 completed_chunks = 0
             else:
-                best_sample = current_samples[
-                    np.unravel_index(
-                        np.argmax(current_log_prob), current_log_prob.shape
-                    )
-                ]
+                best_sample = _maximum_likelihood_sample(
+                    current_samples, current_log_prob, TRANSFORM_FIRST_PARAM, logit_indices
+                )
                 completed_chunks = current_samples.shape[0] // (
                     chunk_size // thinning_factor
                 )
@@ -1299,6 +1418,7 @@ if __name__ == "__main__":
                     thinning_factor,
                     reinitialize=args.re_initialize,
                     transform_first_param=TRANSFORM_FIRST_PARAM,
+                    logit_indices=logit_indices,
                 )
             )
 
@@ -1344,6 +1464,8 @@ if __name__ == "__main__":
                 TRANSFORM_FIRST_PARAM,
                 1.0,
                 1.0,
+                1.0,
+                logit_indices,
             ),
         )
 
@@ -1380,6 +1502,7 @@ if __name__ == "__main__":
                 transform_first_param=TRANSFORM_FIRST_PARAM,
                 startx_in_sampling_space=True,
                 progress_interval=progress_interval,
+                logit_indices=logit_indices,
             )
             state["reinitialize"] = False
 
@@ -1416,23 +1539,30 @@ if __name__ == "__main__":
                 state["refined_log_prob_path"], state["current_log_prob"], delimiter=","
             )
 
-            best_idx = np.unravel_index(
-                np.argmax(state["current_log_prob"]), state["current_log_prob"].shape
-            )
             best_params = np.asarray(
-                state["current_samples"][best_idx], dtype=np.float64
+                _maximum_likelihood_sample(
+                    state["current_samples"],
+                    state["current_log_prob"],
+                    TRANSFORM_FIRST_PARAM,
+                    logit_indices,
+                ),
+                dtype=np.float64,
             )
             state["best_sample"] = best_params
-            best_neg_log_likelihood = float(-state["current_log_prob"][best_idx])
-            best_params_to_save = best_params
-            if TRANSFORM_FIRST_PARAM:
-                best_neg_log_likelihood = float(
-                    -state["current_log_prob"][best_idx]
-                    + _first_param_transformed_log_jacobian(best_params)
+            log_likelihood = np.asarray(state["current_log_prob"]) - np.asarray(
+                _sampling_log_jacobian(
+                    state["current_samples"], TRANSFORM_FIRST_PARAM, logit_indices
                 )
-                best_params_to_save = np.asarray(
-                    _inverse_transform_first_param(best_params), dtype=np.float64
+            )
+            best_neg_log_likelihood = float(
+                -np.max(
+                    np.where(np.isfinite(log_likelihood), log_likelihood, -np.inf)
                 )
+            )
+            best_params_to_save = np.asarray(
+                _to_physical_space(best_params, TRANSFORM_FIRST_PARAM, logit_indices),
+                dtype=np.float64,
+            )
             results_dir = f"Data/Processed/results{str(state['seed'])[:6]}"
             os.makedirs(results_dir, exist_ok=True)
             emcee_results_path = f"{results_dir}/emcee_{prefix}{pathogen}{lockdown}{option1}{state['option2']}{state['seed']}{lhs_label}.pickle"
@@ -1460,9 +1590,10 @@ if __name__ == "__main__":
                 state["seed"],
                 separate_walkers=False,
                 show_autocorrelation=True,
+                logit_indices=logit_indices,
                 output_path=(
-                    f"Figures/mcmc_traces_DESnooker_{pathogen}_{lockdown}_{option1}_{state['option2']}_{state['seed']}{lhs_label}all_walkers.png"
-                    if lhs_init
+                    f"Figures/mcmc_traces_DESnooker_{pathogen}_{lockdown}_{option1}_{state['option2']}_{state['seed']}{logit_label}{lhs_label}all_walkers.png"
+                    if lhs_init or logit_indices
                     else None
                 ),
             )

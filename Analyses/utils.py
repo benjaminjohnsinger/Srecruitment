@@ -1696,6 +1696,7 @@ def load_mcmc_chain(
     betat=False,
     lhs=False,
     n_walkers=None,
+    logit_parameters=(),
 ):
     if isinstance(pathogen, ControlParameters):
         if any(value is not None for value in (lockdown, option1, option2)):
@@ -1706,12 +1707,23 @@ def load_mcmc_chain(
     base_name = f"{pathogen}_{lockdown}_{option1}_{option2}_{seed}"
     p_mid = prefix if prefix else "*"
     betat_suffix = "_betat" if betat else ""
+    param_names = None
+    logit_suffix = ""
+    if logit_parameters:
+        param_names, _ = parameters_names_bounds(pathogen, lockdown, option1, option2)
+        missing = set(logit_parameters) - set(param_names)
+        if missing:
+            raise ValueError(f"Unknown logit parameters: {sorted(missing)}")
+        logit_suffix = "_logit-" + "-".join(
+            name for name in param_names if name in logit_parameters
+        )
+    transform_suffix = betat_suffix + logit_suffix
     bb_suffix = "_rhoscale" if ("bb" in option1) else ""
     lhs_suffix = "_lhs" if lhs else ""
-    legacy_suffix = betat_suffix + bb_suffix + lhs_suffix
+    legacy_suffix = transform_suffix + bb_suffix + lhs_suffix
     if "mty" in option1:
         suffixes = [
-            betat_suffix + lhs_suffix + "_mtyscale" + ("" if lhs else bb_suffix),
+            transform_suffix + lhs_suffix + "_mtyscale" + ("" if lhs else bb_suffix),
             legacy_suffix,
         ]
     else:
@@ -1736,7 +1748,13 @@ def load_mcmc_chain(
             f"Outputs/mcmc_samples_DESnooker_{p_mid}{base_name}*_refined_nonadaptive.csv",
         ]
     )
-    filepath_chain = next((m for p in patterns for m in glob.glob(p)), None)
+    filepath_chain = next(
+        (
+            match for pattern in patterns for match in glob.glob(pattern)
+            if not logit_suffix or f"{base_name}{transform_suffix}_" in match
+        ),
+        None,
+    )
     if not filepath_chain:
         print(f"Results file not found for {base_name}")
         print(patterns)
@@ -1755,6 +1773,27 @@ def load_mcmc_chain(
 
     if betat:
         chain[:, 0] = 1.0 / (1.0 - chain[:, 0])
+
+    # The filename records logit coordinates so all downstream plots use physical values.
+    logit_match = re.search(
+        r"_logit-(.+?)(?=_(?:lhs|mtyscale|rhoscale|evosax|refined))", filepath_chain
+    )
+    if logit_match:
+        from scipy.special import expit
+
+        if param_names is None:
+            param_names, _ = parameters_names_bounds(
+                pathogen, lockdown, option1, option2
+            )
+        names = logit_match.group(1).split("-")
+        missing = set(names) - set(param_names)
+        if missing:
+            raise ValueError(
+                f"Unknown logit parameters in chain filename: {sorted(missing)}"
+            )
+        for name in names:
+            index = param_names.index(name)
+            chain[:, index] = expit(chain[:, index])
 
     if just_chain:
         return chain

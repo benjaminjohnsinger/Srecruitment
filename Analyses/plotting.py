@@ -4079,6 +4079,53 @@ def plot_mcmc_traces(
         axes[param_idx].axis("off")
 
 
+def plot_mcmc_parameter_scatter(
+    ax,
+    source: FitSource,
+    x_parameter,
+    y_parameter,
+    NAG=7,
+    betat=None,
+    n_samples=None,
+    seed=260604,
+):
+    """Scatter two parameters from a fitted MCMC posterior."""
+    chain = _load_source_chain(source, betat=betat)
+    param_names, _ = parameters_names_bounds(source.controls, NAG=NAG)
+
+    normalized_names = {name.replace("_", ""): name for name in param_names}
+    x_name = normalized_names.get(x_parameter.replace("_", "").upper())
+    y_name = normalized_names.get(y_parameter.replace("_", "").upper())
+    if x_name is None or y_name is None:
+        missing = [name for name, found in ((x_parameter, x_name), (y_parameter, y_name)) if found is None]
+        raise ValueError(f"Unknown MCMC parameters: {', '.join(missing)}")
+
+    x_values = chain[:, param_names.index(x_name)]
+    y_values = chain[:, param_names.index(y_name)]
+    if n_samples is not None and n_samples < len(chain):
+        rng = np.random.default_rng(seed)
+        indices = rng.choice(len(chain), size=n_samples, replace=False)
+        x_values = x_values[indices]
+        y_values = y_values[indices]
+
+    ax.scatter(
+        x_values,
+        y_values,
+        s=3,
+        alpha=0.12,
+        color="#648FFF",
+        edgecolors="none",
+        rasterized=True,
+    )
+    ax.set_xlabel(math_names.get(x_name, x_name))
+    ax.set_ylabel(math_names.get(y_name, y_name))
+    ax.set_title(
+        f"{source.controls.pathogen.full_name}: "
+        f"{nice_parameter_names.get(x_name, x_name)} vs "
+        f"{nice_parameter_names.get(y_name, y_name)}"
+    )
+
+
 def plot_mcmc_corner(source: FitSource, filename=None, NAG=7, betat=None):
     controls = source.controls
     pathogen, lockdown, option1, option2 = controls.legacy_options()
@@ -4932,6 +4979,7 @@ def print_parameter_table(sources: FitSourceSet, r0_base, NAG=7, betat=None):
             "ps5",
             "ps6",
             "ps7",
+            "rh",
         ]
         parameter_indices = [
             2,
@@ -4951,6 +4999,7 @@ def print_parameter_table(sources: FitSourceSet, r0_base, NAG=7, betat=None):
             18,
             19,
             20,
+            21,
         ]
     else:
         base_parameter_names = [
@@ -4969,8 +5018,9 @@ def print_parameter_table(sources: FitSourceSet, r0_base, NAG=7, betat=None):
             "ps5",
             "ps6",
             "ps7",
+            "rh",
         ]
-        parameter_indices = [2, 3, 4, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18]
+        parameter_indices = [2, 3, 4, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19]
 
     # Position 'h' right before the 'ps' parameters
     ps1_idx = base_parameter_names.index("ps1")
@@ -6195,6 +6245,14 @@ if __name__ == "__main__":
     seeds = [source.seed for source in sources]
     pruners = [source.prune for source in sources]
 
+
+
+    # fig, ax = plt.subplots(figsize=(4, 4))
+    # for source, color in zip(sources, colors):
+    #     plot_r0_vs_first_immunity(ax, source, color, r0_base=r0_base, n_samples=100)
+    # plt.savefig("Figures/test_r0_vs_first_immunity_newflumaxagep05.png", dpi=300)
+    # plt.close()
+
     # fig, ax = plt.subplots(figsize=(4, 4))
     # for source, color in zip(sources, colors):
     #     plot_r0_vs_population_immunity(
@@ -6385,21 +6443,21 @@ if __name__ == "__main__":
     # ==========================================
     from sim_grid import generate_2d_heatmap_plot
 
-    good_simulations = load_analysis_sources(args.config, "sim_grid", "new")
-    run_save_path = "Outputs/sim_grid_lh_n80000_chunk10000_seed260728_lockdownExponentialODipp25_dpxcvxsacbbclumty_flexagep05_sources6abea9efc1f6_2d"
-    fig = plt.figure(figsize=(5.25, 4.5))
-    plot_heatmaps_and_best_fit(
-        fig,
-        sources,
-        colors,
-        run_save_path,
-        good_simulations,
-        r0_base,
-        NAG=NAG,
-        fit_line=False,
-    )
-    plt.savefig(f"Figures/Figure4_new.pdf", dpi=1000)
-    plt.close()
+    # good_simulations = load_analysis_sources(args.config, "sim_grid", "new")
+    # run_save_path = "Outputs/sim_grid_lh_n80000_chunk10000_seed260728_lockdownExponentialODipp25_dpxcvxsacbbclumty_flexagep05_sources6abea9efc1f6_2d"
+    # fig = plt.figure(figsize=(5.25, 4.5))
+    # plot_heatmaps_and_best_fit(
+    #     fig,
+    #     sources,
+    #     colors,
+    #     run_save_path,
+    #     good_simulations,
+    #     r0_base,
+    #     NAG=NAG,
+    #     fit_line=False,
+    # )
+    # plt.savefig(f"Figures/Figure4_new.pdf", dpi=1000)
+    # plt.close()
 
     # # fig, axes = plt.subplots(1, 6, figsize=(6.5, 1.5), constrained_layout=True)
     # # sample_size = 400
