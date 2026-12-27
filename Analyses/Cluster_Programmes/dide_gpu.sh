@@ -1,10 +1,10 @@
 #!/bin/bash
-#SBATCH --job-name=flumore
+#SBATCH --job-name=precovid
 #SBATCH --gres=gpu:nvidia_l40s:1
 #SBATCH --time=24:00:00
 
 # Array job specifications:
-#SBATCH --array=0-7
+#SBATCH --array=0-5
 #SBATCH --output=%x_%A_%a.out
 #SBATCH --error=%x_%A_%a.err
 
@@ -18,19 +18,18 @@ source ~/Srecruitment/jax_env/bin/activate
 
 #   pathogen          seed   max_age fix_age
 jobs=(
-    "InfluenzaA       261219 0.02    None"
-    "InfluenzaB       261219 0.02    None"
-    "InfluenzaA       261219 0.03    None"
-    "InfluenzaB       261219 0.03    None"
-    "InfluenzaA       261219 0.04    None"
-    "InfluenzaB       261219 0.04    None"
-    "InfluenzaA       261219 0.05    None"
-    "InfluenzaB       261219 0.05    None"
+    "RSV              261227 0.028   None"
+    "Metapneumovirus  261227 0.007   0"
+    "Parainfluenza3   261227 0.004   None"
+    "Adenovirus       261227 0.003   None"
+    "InfluenzaA       261227 0.04    None"
+    "InfluenzaB       261227 0.04    None"
 )
 
 control_args=(
-    --disease_only_vax True
-    --immunity_constraints False
+    --end_date 2020-01-01
+    --disease_only_vax False
+    --immunity_constraints True
     --lockdown_type Exponential
     --omicron_dip True
     --omicron_dip_floor 0.25
